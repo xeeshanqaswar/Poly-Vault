@@ -106,6 +106,8 @@ async function captureSession({ bootLib, screenshots }) {
       { action: 'search:', file: `${tag}-search-cleared.png` },
       { action: 'tagpop', file: `${tag}-tag-popover.png` },
       { action: 'tagpopoff', file: `${tag}-tag-popover-closed.png` },
+      { action: 'agentspop', file: `${tag}-agents-popover.png` },
+      { action: 'agentspopoff', file: `${tag}-agents-popover-closed.png` },
       { action: 'theme:dark', file: `${tag}-theme-dark.png` },
       { action: 'theme:light', file: `${tag}-theme-light.png` },
     ],

@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/xeeshanqaswar/Poly-Vault"><img src="https://img.shields.io/badge/project-Poly%20Vault-1f6feb" alt="Project"></a>
-  <a href="https://github.com/xeeshanqaswar/Poly-Vault/releases"><img src="https://img.shields.io/badge/version-0.4.2-1f6feb" alt="Version"></a>
+  <a href="https://github.com/xeeshanqaswar/Poly-Vault/releases"><img src="https://img.shields.io/badge/version-0.4.3-1f6feb" alt="Version"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-brightgreen" alt="License: MIT"></a>
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-793700" alt="Platforms">
   <a href="https://github.com/xeeshanqaswar/Poly-Vault/actions"><img src="https://img.shields.io/badge/CI-GitHub%20Actions-2b7489" alt="CI"></a>
@@ -54,6 +54,9 @@ original files are never modified.
 - **Sends assets to Unity in one click.** With the bundled Unity 6 add-on, an
   import is a single click and the files land in your project, tags attached.
   Your library is only ever read, never moved or modified.
+- **Works with your coding agents.** Claude Code, Codex, Cursor and any other
+  MCP client can search your library and export an asset straight into the
+  project folder they are working in — and the app shows who is connected.
 - **Tells you when Unity is ready.** A small indicator shows when the Editor
   add-on is connected, and each import shows its progress as it happens.
 - **Looks like it belongs on your desktop.** Light, dark and default themes,
@@ -70,9 +73,9 @@ original files are never modified.
 
 | Platform | Download | Install |
 | --- | --- | --- |
-| **Windows** | `PolyVault-Setup-0.4.2.exe` | Run the installer. |
-| **Linux** | `PolyVault-0.4.2-x86_64.AppImage` or `PolyVault-0.4.2-amd64.deb` | `chmod +x` and run it, or `sudo dpkg -i`. |
-| **macOS** | `PolyVault-0.4.2-arm64.dmg` (or `x64.dmg`) | Open the DMG and drag the app to Applications. |
+| **Windows** | `PolyVault-Setup-0.4.3.exe` | Run the installer. |
+| **Linux** | `PolyVault-0.4.3-x86_64.AppImage` or `PolyVault-0.4.3-amd64.deb` | `chmod +x` and run it, or `sudo dpkg -i`. |
+| **macOS** | `PolyVault-0.4.3-arm64.dmg` (or `x64.dmg`) | Open the DMG and drag the app to Applications. |
 
 Grab them from the [releases page](https://github.com/xeeshanqaswar/Poly-Vault/releases).
 macOS DMGs are produced by our build servers; Linux and Windows builds are
@@ -91,7 +94,7 @@ optional and takes about a minute.
 
 1. **Add the Poly Vault add-on to your project** — download it from the
    [releases page](https://github.com/xeeshanqaswar/Poly-Vault/releases):
-   `PolyVault-Unity-0.4.2.zip` (or `.tgz`). In Unity, open **Window → Package
+   `PolyVault-Unity-0.4.3.zip` (or `.tgz`). In Unity, open **Window → Package
    Manager → + → Add package from disk** and pick the `package.json` inside.
 2. Open **Window → Poly Vault** in Unity — that's it, nothing else to configure.
 3. From the desktop app, press **Import to Unity** on any asset. It is copied
@@ -101,6 +104,57 @@ optional and takes about a minute.
 `.unitypackage` files open Unity's own import dialog so you stay in control;
 everything else is copied automatically. Your original files are never moved,
 renamed or deleted.
+
+## Letting coding agents use your library
+
+Poly Vault runs a local [MCP](https://modelcontextprotocol.io) server on the same
+loopback bridge as the Unity add-on. Any MCP-capable agent can search the library
+and export an asset into the folder it is working in. Nothing is sent off the
+machine, and the desktop app shows every connected agent and export under
+**Agents** in the toolbar.
+
+Add the server once per tool (Poly Vault must be running):
+
+**Claude Code**
+
+```powershell
+claude mcp add --transport http poly-vault http://127.0.0.1:7100/mcp
+```
+
+**Codex** — `~/.codex/config.toml`
+
+```toml
+[mcp_servers.poly-vault]
+url = "http://127.0.0.1:7100/mcp"
+```
+
+**Cursor** — `~/.cursor/mcp.json`
+
+```json
+{
+  "mcpServers": {
+    "poly-vault": { "url": "http://127.0.0.1:7100/mcp" }
+  }
+}
+```
+
+Any other client that speaks Streamable HTTP works the same way: point it at
+`http://127.0.0.1:7100/mcp`.
+
+| Tool | What it does |
+| --- | --- |
+| `poly_vault_list_libraries` | Lists libraries, paths and asset counts. |
+| `poly_vault_search_assets` | Free-text search with `libraryId`, `kind`, `tag` filters. |
+| `poly_vault_get_asset` | Full detail for one asset: description, tags, importable files, preview. |
+| `poly_vault_export_asset` | Copies an asset into `destination[/subfolder][/<asset>]`. |
+| `poly_vault_list_exports` | Recent exports recorded by Poly Vault. |
+
+The agent must pass an **absolute** `destination` — the project folder it is
+working in. Exports copy the asset's importable files (or its whole folder when
+nothing is marked importable), default to `destination/<asset name>/…`, and
+accept `subfolder`, `flatten` and `overwrite`. Poly Vault refuses destinations
+that are a drive root, a protected system folder, inside one of your libraries,
+or the asset's own folder, so an export can never overwrite the library.
 
 ## Your data stays yours
 
@@ -113,10 +167,13 @@ renamed or deleted.
   new asset, sent from your machine to the store's public page. Nothing else is
   ever requested.
 - The local helper the app uses binds to `127.0.0.1` only — it is not reachable
-  from your network.
+  from your network. The same applies to the MCP endpoint coding agents use.
 
 ## What's new
 
+- **Next** — coding agents (Claude Code, Codex, Cursor and other MCP clients)
+  can search the library and export assets into their project folder; the
+  toolbar **Agents** panel shows who is connected and what they exported.
 - **0.4** — new assets now describe and tag themselves from the Unity Asset
   Store automatically, **Update** re-checks exactly what you have selected
   (asset → folder → library → everything), and the interface got a full visual

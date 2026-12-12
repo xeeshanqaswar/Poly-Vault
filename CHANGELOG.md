@@ -25,6 +25,54 @@ Comprehensive UX/UI Modernization across presentation, navigation, interaction, 
 - **Scrollbar & overflow control** — custom 6px scrollbars with hover indicators; strict `overflow-x: hidden;` across sidebar, main grid, and inspector preventing accidental horizontal scrollbar triggers.
 - **Accessibility & reduced motion** — added `prefers-reduced-motion` media queries disabling transitions for sensitive users, enhanced `:focus-visible` keyboard rings, and responsive compaction down to 1024×720 viewports.
 
+## [0.4.3] — 2026-11-18
+
+### Added
+
+- **Coding-agent access over MCP** — Poly Vault now serves a local
+  [MCP](https://modelcontextprotocol.io) Streamable HTTP endpoint at
+  `POST /mcp` on the existing `127.0.0.1:7100` bridge, so Claude Code, Codex,
+  Cursor and any other MCP client can browse the library and export assets
+  straight into the project folder they are working in. Tools:
+  `poly_vault_list_libraries`, `poly_vault_search_assets`,
+  `poly_vault_get_asset`, `poly_vault_export_asset`, `poly_vault_list_exports`.
+- **Agents panel** — a toolbar **Agents** button with a connected-count badge
+  and a popover listing connected sessions (name, version, calls, last seen)
+  and recent exports, polled from `GET /api/agents` every 5 s.
+- **Export log** — every agent export is recorded in
+  `asset-vault-exports.json` (capped at 200) with asset, destination, file
+  counts, bytes and the requesting agent.
+- **Guarded exports** — destinations are absolute project folders only; drive
+  roots, protected system folders, registered libraries and the asset's own
+  folder are refused. Exports copy importable files (falling back to the whole
+  asset folder), support `subfolder`, `flatten` and `overwrite`, and cap at
+  2000 files / 2 GB.
+- **Rust port parity** — the experimental Tauri build implements the same MCP
+  tools, guards, session tracking and `/api/agents` route, covered by unit and
+  HTTP tests.
+
+### Changed
+
+- **Packaging always starts clean** — every `pack`/`dist` script now wipes
+  `dist/` first (`tools/clean-dist.js`), so a new installer can never ship
+  alongside a stale blockmap or an old `win-unpacked` folder.
+
+### Fixed
+
+- **Agents and Tags popovers were layered under the asset grid.** The toolbar's
+  `backdrop-filter` creates a stacking context, so the popover could not rise
+  above the cards and clicks landed on the grid behind it. The toolbar now owns
+  an explicit stacking layer, popovers use an opaque `--bg-pop` surface (no more
+  cards bleeding through), and the e2e probe asserts the panel is the topmost
+  element at its centre.
+- **Failed Unity imports could not be retried and showed as imported.** The
+  Unity importer reported success even when zero files were copied, and both
+  bridges hid `failed` jobs from the Unity queue alongside `done` jobs. Failed
+  imports now report the real reason, stay in Unity's "Pending imports" list
+  with a **Retry** button, and package callbacks match jobs by package name so
+  an unrelated completed import cannot close someone else's job. `POST
+  /api/unity/import-jobs/{id}/retry` resets a job to `pending` in both the
+  Electron and Rust bridges.
 
 ## [0.4.2] — 2026-11-07
 

@@ -57,6 +57,7 @@
   --bg: var(--pv-canvas);
   --bg-panel: var(--pv-workspace);
   --bg-panel-2: var(--pv-surface-card);
+  --bg-pop: var(--pv-surface-card);
   --bg-hover: var(--pv-surface-hover);
   --border: var(--pv-border-subtle);
   --border-strong: var(--pv-border-strong);
@@ -109,6 +110,7 @@
   --bg: var(--pv-canvas);
   --bg-panel: var(--pv-workspace);
   --bg-panel-2: var(--pv-surface-card);
+  --bg-pop: var(--pv-surface-card);
   --bg-hover: var(--pv-surface-hover);
   --border: var(--pv-border-subtle);
   --border-strong: var(--pv-border-strong);
@@ -162,6 +164,7 @@
   --bg: var(--pv-canvas);
   --bg-panel: var(--pv-workspace);
   --bg-panel-2: var(--pv-surface-card);
+  --bg-pop: var(--pv-surface-card);
   --bg-hover: var(--pv-surface-hover);
   --border: var(--pv-border-subtle);
   --border-strong: var(--pv-border-strong);
@@ -242,7 +245,8 @@ button, input, select, textarea {
   background: var(--pv-canvas);
   border-bottom: 1px solid var(--pv-border-subtle);
   flex: none;
-  z-index: 10;
+  position: relative;
+  z-index: 40;
 }
 
 .brand {
@@ -510,12 +514,12 @@ body.resizing * {
   height: 13px;
 }
 
-/* Filter Button with Count Badge */
-.filter-wrap {
+/* Filter & Agents Buttons with Count Badge */
+.filter-wrap,
+.agents-wrap {
   position: relative;
   flex: none;
 }
-
 .filter-count {
   display: inline-flex;
   min-width: 18px;
@@ -544,7 +548,8 @@ body.resizing * {
   width: 260px;
   max-height: 340px;
   overflow-y: auto;
-  background: var(--pv-surface-card);
+  overflow-x: hidden;
+  background: var(--bg-pop);
   border: 1px solid var(--pv-border-strong);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-pop);
@@ -634,6 +639,130 @@ body.resizing * {
   border-radius: 0 0 var(--radius-sm) var(--radius-sm);
 }
 
+/* Coding-Agent (MCP) Panel */
+.agents-popover {
+  width: 330px;
+  max-height: 430px;
+}
+
+.pop-section-title {
+  padding: 8px 8px 4px;
+  color: var(--pv-text-muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.agent-row,
+.export-row {
+  cursor: default;
+  align-items: flex-start;
+}
+
+.agent-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  margin-top: 5px;
+  border-radius: var(--radius-pill);
+  background: var(--pv-text-muted);
+}
+
+.agent-dot.on {
+  background: var(--pv-status-success);
+  box-shadow: 0 0 0 3px var(--pv-status-success-soft);
+}
+
+.agent-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.agent-name-line {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+.agent-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--pv-text-primary);
+}
+
+.agent-ver {
+  color: var(--pv-text-muted);
+  font-size: 11px;
+}
+
+.agent-meta,
+.export-meta {
+  color: var(--pv-text-secondary);
+  font-size: 11px;
+}
+
+.export-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--pv-text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.export-badge {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  background: var(--pv-surface-hover);
+  color: var(--pv-text-secondary);
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.export-badge.ok {
+  background: var(--pv-accent-soft);
+  color: var(--pv-accent);
+}
+
+.export-dest {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: rtl;
+  text-align: left;
+  color: var(--pv-text-muted);
+  font-size: 11px;
+}
+
+.mcp-hint {
+  margin-top: 6px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--pv-surface-sunken);
+  border: 1px solid var(--pv-border-subtle);
+  color: var(--pv-text-secondary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  line-height: 1.5;
+  text-align: left;
+  word-break: normal;
+  overflow-wrap: anywhere;
+}
+
+.toolbar-btn.has-agents {
+  border-color: var(--pv-accent-border);
+  background: var(--pv-accent-soft);
+  color: var(--pv-accent);
+}
+
 .hidden {
   display: none !important;
 }
@@ -661,6 +790,10 @@ body.resizing * {
   color: var(--pv-text-secondary);
   box-shadow: var(--shadow-sm);
   pointer-events: none;
+}
+
+.update-status:empty {
+  display: none;
 }
 
 /* Theme Selector */

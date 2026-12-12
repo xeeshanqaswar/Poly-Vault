@@ -188,10 +188,17 @@ async function waitForDiag(action, filter, what, ms = 15000) {
   assert.strictEqual(containerDiag.pathTexts, 0, 'path text is no longer rendered in the footer');  console.log(`container detail ok: metaRows=${containerDiag.metaRows}, descendant tag chips=${containerDiag.contTagChips}, cascade=${containerDiag.cascadeToggles}`);
 
   // Click the first card -> asset detail renders again.
+  // The renderer refreshes job state on a 5 s poll, so wait for the completed
+  // job to land instead of asserting the very first rendered frame.
   const assetDiag = await waitForDiag(
     'selectFirstCard',
-    (j) => j.detail === 'Chair' && j.view === 'asset' && j.metaRows >= 5 && j.descEditors >= 1,
-    'asset detail to render after selecting a card'
+    (j) =>
+      j.detail === 'Chair' &&
+      j.view === 'asset' &&
+      j.metaRows >= 5 &&
+      j.descEditors >= 1 &&
+      j.importBtn === 'Re-import to Unity',
+    'asset detail to show the completed import job'
   );
   assert.strictEqual(assetDiag.cascadeToggles, 0, 'assets tag themselves only (no cascade toggle)');
   assert.strictEqual(assetDiag.tagInputs, 1, 'asset detail has a tag input');
@@ -210,6 +217,63 @@ async function waitForDiag(action, filter, what, ms = 15000) {
   assert.strictEqual(packDiag.importHeading, 'Import files', 'import section is titled "Import files"');
   assert.deepStrictEqual(packDiag.importFiles, ['sheet.unitypackage'], 'only the .unitypackage filename is listed');
   console.log(`import files ok: ${packDiag.importFiles.join(', ')}`);
+
+  // A coding agent connects over MCP, exports into a project folder, and the
+  // desktop app must surface both the session and the export.
+  const exportDir = path.join(ROOT, 'project');
+  const mcpInit = await fetch(`${BASE}/mcp`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: 101,
+      method: 'initialize',
+      params: {
+        protocolVersion: '2025-06-18',
+        clientInfo: { name: 'e2e-agent', version: '1.0.0' },
+        capabilities: {},
+      },
+    }),
+  });
+  assert.strictEqual(mcpInit.status, 200);
+  const sessionId = mcpInit.headers.get('mcp-session-id');
+  assert.ok(sessionId, 'MCP initialize returns a session id');
+
+  const exportCall = await fetch(`${BASE}/mcp`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json, text/event-stream',
+      'Mcp-Session-Id': sessionId,
+    },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: 102,
+      method: 'tools/call',
+      params: {
+        name: 'poly_vault_export_asset',
+        arguments: { name: 'Chair', destination: exportDir, subfolder: 'Assets' },
+      },
+    }),
+  });
+  assert.strictEqual(exportCall.status, 200);
+  const exportJson = await exportCall.json();
+  assert.ok(exportJson.result && exportJson.result.structuredContent, 'export returns structured content');
+  assert.strictEqual(exportJson.result.structuredContent.copied, 1, 'one importable file copied');
+  assert.ok(
+    fs.existsSync(path.join(exportDir, 'Assets', 'Chair', 'chair.fbx')),
+    'the mesh was exported into the project folder'
+  );
+
+  const agentDiag = await waitForDiag(
+    'agentspop',
+    (j) => j.agentsOpen && j.agentsHit === true && j.agentRows >= 1 && j.exportRows >= 1,
+    'agents panel to list the connected agent and its export above the grid'
+  );
+  console.log(
+    `agents ok: rows=${agentDiag.agentRows}, exports=${agentDiag.exportRows}, hitsTopmost=${agentDiag.agentsHit}`
+  );
+  await waitForDiag('agentspopoff', (j) => !j.agentsOpen, 'agents panel to close');
 
   // Theme switching + resizable splitters present.
   const themeLight = await waitForDiag(
