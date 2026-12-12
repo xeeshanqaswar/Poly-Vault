@@ -97,7 +97,7 @@ const assets = [
     cat: '3d/Vehicles',
     name: 'Go-Kart',
     color: [190, 60, 50],
-    files: { 'kart.obj': 'OBJ placeholder', 'wheels.png': 'texture placeholder' },
+    files: { 'kart.obj': 'OBJ placeholder', 'wheels.png': makePng(256, 192, [190, 60, 50]) },
   },
   {
     cat: '3d/Props',
@@ -109,7 +109,7 @@ const assets = [
     cat: '2d/Textures/Nature',
     name: 'Groovy Grass',
     color: [70, 140, 60],
-    files: { 'grass.png': 'texture placeholder' },
+    files: { 'grass.png': makePng(256, 192, [70, 140, 60]) },
   },
   {
     cat: '2d/Textures/Wood',

@@ -6,6 +6,26 @@ All notable changes to **Poly Vault** are documented here. Format follows
 
 ## [Unreleased]
 
+Comprehensive UX/UI Modernization across presentation, navigation, interaction, accessibility, and visual consistency without rewriting backend functionality or altering IPC/HTTP bridge contracts.
+
+### Added
+
+- **Design tokens & theme system** — centralized token architecture in `ui/style.css` supporting Default, Dark, and Light themes. Applied dark graphite/slate palette (`#0F1216` canvas, `#181D24` surface) with warm amber-orange accent (`#E8793B`), eliminating legacy purple ambient glows and decorative blur overlays.
+- **Semantic Lucide SVG icons** — integrated lightweight SVG icon system for library headers, folder trees, toolbar actions, status pills, and empty states.
+- **Asset card 4:3 preview & fallback badges** — 4:3 preview container with subtle transparency checkerboard pattern, semantic Lucide category icons (`cube`, `image`, `music`, `package`), and file format badges (`PNG`, `FBX`, `OBJ`, `WAV`) replacing raw single-letter fallbacks.
+- **Collapsible details inspector** — toggleable right inspector panel via view-header toggle button (`#btn-toggle-inspector`) and inspector-header collapse button (`#btn-collapse-detail`), persisted in `localStorage` (`av.layout.detailCollapsed`).
+- **Structured empty states** — contextual empty states for zero libraries registered (with primary Add Library button), zero search/tag filter matches (with Clear Filters action), and empty folder selections.
+- **Double-click to reveal** — double-clicking an asset card automatically expands the inspector if collapsed and reveals the asset directory in the native file explorer.
+
+### Changed
+
+- **Standardized typography & spacing** — strict 4px spacing scale and Inter sans-serif typography hierarchy across toolbar, sidebar, asset grid, metadata inspector, and dialogs.
+- **Card grid layout & clamping** — 2-line title clamping with uniform `min-height: 35px;` and top-right status badges with subtle backdrop blur (`imported`: green, `queued`: amber, `failed`: red, `importable`: accent orange).
+- **Details inspector polish** — container and library headers display semantic folder/package badges instead of raw single-letter blocks; metadata grid formatted with high-contrast labels and `word-break: break-all;` on paths.
+- **Scrollbar & overflow control** — custom 6px scrollbars with hover indicators; strict `overflow-x: hidden;` across sidebar, main grid, and inspector preventing accidental horizontal scrollbar triggers.
+- **Accessibility & reduced motion** — added `prefers-reduced-motion` media queries disabling transitions for sensitive users, enhanced `:focus-visible` keyboard rings, and responsive compaction down to 1024×720 viewports.
+
+
 ## [0.4.2] — 2026-11-07
 
 Performance optimizations and UI usability enhancements across the Electron renderer, library scanner, and bridge server.

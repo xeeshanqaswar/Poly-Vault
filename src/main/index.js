@@ -327,6 +327,20 @@ if (!app.requestSingleInstanceLock()) {
       onDiag: async (action = '') => {
         if (!mainWindow || mainWindow.isDestroyed()) return { error: 'no window' };
         try {
+          if (action.startsWith('resize:')) {
+            const [w, h] = action.slice('resize:'.length).split(':').map(Number);
+            mainWindow.setContentSize(w, h);
+            await new Promise((r) => setTimeout(r, 250));
+            return { ok: true, w, h };
+          }
+          if (action.startsWith('capture:')) {
+            const relOrAbs = action.slice('capture:'.length);
+            const targetPath = path.isAbsolute(relOrAbs) ? relOrAbs : path.join(process.cwd(), relOrAbs);
+            fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+            const img = await mainWindow.webContents.capturePage();
+            fs.writeFileSync(targetPath, img.toPNG());
+            return { ok: true, file: targetPath };
+          }
           let actionJs = '';
           if (action.startsWith('selectRel:')) {
             const rel = action.slice('selectRel:'.length);
@@ -345,6 +359,11 @@ if (!app.requestSingleInstanceLock()) {
             actionJs = `(()=>{const p=document.getElementById('tag-popover');if(p)p.classList.remove('hidden');if(window.renderTagPopover)window.renderTagPopover();})();`;
           } else if (action === 'tagpopoff') {
             actionJs = `(()=>{const p=document.getElementById('tag-popover');if(p)p.classList.add('hidden');})();`;
+          } else if (action === 'toggleInspector') {
+            actionJs = `(()=>{const b=document.getElementById('btn-toggle-inspector');if(b)b.click();})();`;
+          } else if (action.startsWith('search:')) {
+            const q = action.slice('search:'.length);
+            actionJs = `(()=>{const s=document.getElementById('search');if(s){s.value=${JSON.stringify(q)};s.dispatchEvent(new Event('input'));}})();`;
           } else {
             const tagAction = action.match(/^tag:(.+)$/);
             if (tagAction) {

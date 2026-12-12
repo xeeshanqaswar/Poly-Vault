@@ -33,19 +33,35 @@ function el(tag, className, text, title) {
 
 // Inline lucide.dev icons (stroke/fill via currentColor so themes just work).
 const ICONS = {
-  chevron: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>',
-  chevronsUp: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m17 11-5-5-5 5"/><path d="m17 18-5-5-5 5"/></svg>',
-  folder: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>',
-  folderOpen: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"/></svg>',
-  cube: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></svg>',
-  search: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21 21-4.34-4.34"/></svg>',
-  refresh: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg>',
-  plus: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="M12 5v14"/></svg>',
-  x: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>',
-  sparkles: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594z"/><path d="M20 2v4"/><path d="M22 4h-4"/></svg>',
-  pencil: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/><path d="m15 5 4 4"/></svg>',
-  check: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>',
-  tag: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12.586 2.586A2 2 0 0 0 11.172 2H4a2 2 0 0 0-2 2v7.172a2 2 0 0 0 .586 1.414l8.704 8.704a2.426 2.426 0 0 0 3.42 0l6.58-6.58a2.426 2.426 0 0 0 0-3.42z"/></svg>',
+  chevron: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>',
+  chevronsUp: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m17 11-5-5-5 5"/><path d="m17 18-5-5-5 5"/></svg>',
+  folder: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>',
+  folderOpen: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"/></svg>',
+  folderPlus: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 10v6"/><path d="M9 13h6"/><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>',
+  folders: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 17V7a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H20a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2Z"/><path d="M6 21h14a2 2 0 0 0 2-2v-5"/></svg>',
+  cube: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></svg>',
+  search: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.34-4.34"/></svg>',
+  refresh: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg>',
+  plus: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="M12 5v14"/></svg>',
+  x: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>',
+  sparkles: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594z"/><path d="M20 2v4"/><path d="M22 4h-4"/></svg>',
+  pencil: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/><path d="m15 5 4 4"/></svg>',
+  check: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>',
+  tag: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12.586 2.586A2 2 0 0 0 11.172 2H4a2 2 0 0 0-2 2v7.172a2 2 0 0 0 .586 1.414l8.704 8.704a2.426 2.426 0 0 0 3.42 0l6.58-6.58a2.426 2.426 0 0 0 0-3.42z"/><circle cx="7.5" cy="7.5" r=".5" fill="currentColor"/></svg>',
+  plug: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg>',
+  package: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m7.5 4.27 9 5.15"/><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></svg>',
+  packagePlus: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M16 16h6"/><path d="M19 13v6"/><path d="M21 10V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l2-1.14"/><path d="m7.5 4.27 9 5.15"/><path d="M3.29 7 12 12l8.71-5"/><path d="M12 22V12"/></svg>',
+  image: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg>',
+  music: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>',
+  fileQuestion: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/><circle cx="12" cy="17" r=".5" fill="currentColor"/><path d="M10 13a2 2 0 0 1 3.8-1c0 1-1.8 1.5-1.8 2.5"/></svg>',
+  fileText: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/><line x1="16" x2="8" y1="13" y2="13"/><line x1="16" x2="8" y1="17" y2="17"/><line x1="10" x2="8" y1="9" y2="9"/></svg>',
+  externalLink: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>',
+  trash: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/></svg>',
+  clock: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>',
+  alertTriangle: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><line x1="12" x2="12" y1="9" y2="13"/><line x1="12" x2="12.01" y1="17" y2="17"/></svg>',
+  checkCircle: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>',
+  xCircle: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="15" x2="9" y1="9" y2="15"/><line x1="9" x2="15" y1="9" y2="15"/></svg>',
+  panelRight: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M15 3v18"/></svg>',
 };
 
 function iconSpan(name, cls) {
@@ -85,6 +101,41 @@ function fmtDate(iso) {
     year: 'numeric', month: 'short', day: 'numeric',
     hour: '2-digit', minute: '2-digit',
   });
+}
+
+function getAssetSemanticIcon(asset) {
+  if (!asset) return 'cube';
+  const kinds = asset.kinds || [];
+  const cat = (asset.category || asset.relPath || '').toLowerCase();
+  if (kinds.includes('mesh') || cat.includes('3d') || cat.includes('mesh') || cat.includes('model') || cat.includes('prop')) return 'cube';
+  if (kinds.includes('texture') || cat.includes('2d') || cat.includes('texture') || cat.includes('sprite')) return 'image';
+  if (kinds.includes('audio') || cat.includes('audio') || cat.includes('sound') || cat.includes('music')) return 'music';
+  if (kinds.includes('package') || cat.includes('package') || cat.includes('unitypackage')) return 'package';
+  return 'cube';
+}
+
+function getAssetFormatLabel(asset) {
+  if (!asset) return '';
+  const files = asset.importables || [];
+  if (files.length > 0) {
+    const f = files[0];
+    const p = typeof f === 'string' ? f : (f && (f.rel || f.path || f.name)) || '';
+    const ext = p ? p.split('.').pop().toUpperCase() : '';
+    if (ext && ext.length <= 4) return ext;
+  }
+  if (asset.kinds && asset.kinds.length > 0) return asset.kinds[0].toUpperCase();
+  return '';
+}
+
+function createFallbackThumbnail(asset) {
+  const box = el('div', 'no-image');
+  const icon = iconSpan(getAssetSemanticIcon(asset), 'fallback-icon');
+  box.appendChild(icon);
+  const fmt = getAssetFormatLabel(asset);
+  if (fmt) {
+    box.appendChild(el('span', 'fallback-format', fmt));
+  }
+  return box;
 }
 
 const nodeKey = (libId, rel) => `${libId}::${rel}`;
@@ -127,14 +178,41 @@ function initTheme() {
   applyTheme(saved || 'default', false);
 }
 
-// ---------- resizable panels ----------
+// ---------- resizable panels & inspector toggle ----------
+
+function toggleInspector(forceOpen) {
+  const detail = $('#detail');
+  const split = $('#split-right');
+  const btn = $('#btn-toggle-inspector');
+  if (!detail || !split) return;
+  const isCollapsed = detail.classList.contains('collapsed');
+  const shouldOpen = forceOpen !== undefined ? forceOpen : isCollapsed;
+
+  if (shouldOpen) {
+    detail.classList.remove('collapsed');
+    split.classList.remove('collapsed');
+    if (btn) btn.classList.add('active');
+    try { localStorage.setItem('av.layout.detailCollapsed', 'false'); } catch (_) {}
+  } else {
+    detail.classList.add('collapsed');
+    split.classList.add('collapsed');
+    if (btn) btn.classList.remove('active');
+    try { localStorage.setItem('av.layout.detailCollapsed', 'true'); } catch (_) {}
+  }
+}
 
 function restoreLayout() {
   try {
     const sw = parseInt(localStorage.getItem('av.layout.sidebar'), 10);
     if (sw && sw >= 200) $('#sidebar').style.width = `${sw}px`;
     const dw = parseInt(localStorage.getItem('av.layout.detail'), 10);
-    if (dw && dw >= 300) $('#detail').style.width = `${dw}px`;
+    if (dw && dw >= 260) $('#detail').style.width = `${dw}px`;
+    const detailCollapsed = localStorage.getItem('av.layout.detailCollapsed') === 'true';
+    if (detailCollapsed) toggleInspector(false);
+    else {
+      const btn = $('#btn-toggle-inspector');
+      if (btn) btn.classList.add('active');
+    }
   } catch (_) { /* ignore */ }
 }
 
@@ -249,6 +327,7 @@ async function loadPeripherals() {
   }
   state.tagData = tagData;
   state.metaData = metaMap;
+  await pollJobs();
 }
 
 async function refreshLibrary() {
@@ -504,7 +583,7 @@ function renderTreeRow(node, libId, parent, depth) {
       toggleContainer(key);
     });
     row.appendChild(caret);
-    const fi = iconSpan('folder');
+    const fi = iconSpan(expanded ? 'folderOpen' : 'folder');
     fi.classList.add('tree-icon');
     row.appendChild(fi);
     row.appendChild(el('span', 'tree-name', node.name));
@@ -520,7 +599,8 @@ function renderTreeRow(node, libId, parent, depth) {
     const spacer = el('span', 'tree-caret spacer', '');
     spacer.setAttribute('aria-hidden', 'true');
     row.appendChild(spacer);
-    const ci = iconSpan('cube');
+    const assetIcon = node.asset ? getAssetSemanticIcon(node.asset) : 'cube';
+    const ci = iconSpan(assetIcon);
     ci.classList.add('tree-icon', 'asset-icon');
     row.appendChild(ci);
     row.appendChild(el('span', 'tree-name', node.name));
@@ -764,6 +844,44 @@ function jobForAsset(asset) {
 
 let currentGridToken = 0;
 
+function renderGridEmptyState(container) {
+  container.innerHTML = '';
+  const wrap = el('div', 'empty-state-card');
+  if (!state.libsMeta.length) {
+    wrap.appendChild(iconSpan('package', 'empty-state-icon'));
+    wrap.appendChild(el('div', 'empty-state-title', 'No libraries added'));
+    wrap.appendChild(el('p', 'empty-state-desc', 'Add a folder containing 3D models, textures, or audio to start browsing.'));
+    const btn = el('button', 'toolbar-btn primary', 'Add Library');
+    btn.insertBefore(iconSpan('plus', 'btn-icon'), btn.firstChild);
+    btn.addEventListener('click', () => $('#btn-add-library').click());
+    wrap.appendChild(btn);
+  } else if (state.search.trim() || state.activeTags.size > 0) {
+    wrap.appendChild(iconSpan('search', 'empty-state-icon'));
+    wrap.appendChild(el('div', 'empty-state-title', 'No matching assets'));
+    const reason = state.search.trim() && state.activeTags.size > 0
+      ? `No assets match "${state.search}" with the selected tag filters.`
+      : state.search.trim()
+        ? `No assets match "${state.search}".`
+        : 'No assets match the selected tag filters.';
+    wrap.appendChild(el('p', 'empty-state-desc', reason));
+    const btn = el('button', 'toolbar-btn', 'Clear filters');
+    btn.addEventListener('click', () => {
+      state.search = '';
+      $('#search').value = '';
+      const clearBtn = $('#search-clear');
+      if (clearBtn) clearBtn.classList.add('hidden');
+      state.activeTags.clear();
+      renderAll();
+    });
+    wrap.appendChild(btn);
+  } else {
+    wrap.appendChild(iconSpan('folder', 'empty-state-icon'));
+    wrap.appendChild(el('div', 'empty-state-title', 'This folder is empty'));
+    wrap.appendChild(el('p', 'empty-state-desc', 'No supported assets were found in this folder or category.'));
+  }
+  container.appendChild(wrap);
+}
+
 function createCard(a, i) {
   const card = el('div', 'card' + (a.id === state.selectedAssetId ? ' selected' : ''));
   card.tabIndex = 0;
@@ -780,10 +898,12 @@ function createCard(a, i) {
     img.draggable = false;
     img.addEventListener('load', () => img.classList.add('loaded'));
     if (img.complete) img.classList.add('loaded');
-    img.addEventListener('error', () => img.replaceWith(el('div', 'no-image', a.name[0].toUpperCase())));
+    img.addEventListener('error', () => {
+      img.replaceWith(createFallbackThumbnail(a));
+    });
     thumb.appendChild(img);
   } else {
-    thumb.appendChild(el('div', 'no-image', a.name[0].toUpperCase()));
+    thumb.appendChild(createFallbackThumbnail(a));
   }
 
   const badges = el('div', 'badges');
@@ -794,7 +914,7 @@ function createCard(a, i) {
     else badges.appendChild(el('span', `badge job-${job.status}`, job.status === 'processing' ? 'importing' : 'queued'));
   } else if (a.importable) {
     badges.appendChild(el('span', 'badge importable', 'importable'));
-  } else if (a.kinds.length) {
+  } else if (a.kinds && a.kinds.length) {
     badges.appendChild(el('span', 'badge', a.kinds.join(' \u00B7 ')));
   }
   thumb.appendChild(badges);
@@ -818,6 +938,14 @@ function createCard(a, i) {
     card.classList.add('selected');
     renderDetail();
   });
+
+  card.addEventListener('dblclick', () => {
+    toggleInspector(true);
+    if (a.folder) {
+      assetVault.openInExplorer(a.folder);
+    }
+  });
+
   return card;
 }
 
@@ -828,13 +956,11 @@ function renderGrid() {
   const empty = $('#empty-state');
   if (!assets.length) {
     empty.classList.add('visible');
-    empty.textContent = state.libsMeta.length
-      ? 'No assets match the current folder / tags / search.'
-      : 'Add a library to start browsing assets.';
+    renderGridEmptyState(empty);
     return;
   }
   empty.classList.remove('visible');
-  empty.textContent = '';
+  empty.innerHTML = '';
 
   const token = ++currentGridToken;
   const CHUNK_SIZE = 60;
@@ -1197,17 +1323,21 @@ function pathFooter(p) {
 }
 
 function renderAssetDetail(content, asset) {
+  const box = el('div', 'preview');
   const url = previewUrl(asset.preview && asset.preview.path);
   if (url) {
-    const box = el('div', 'preview');
     const img = el('img');
     img.src = url;
     img.draggable = false;
+    img.addEventListener('error', () => {
+      box.innerHTML = '';
+      box.appendChild(createFallbackThumbnail(asset));
+    });
     box.appendChild(img);
-    content.appendChild(box);
   } else {
-    content.appendChild(el('div', 'preview no-image', asset.name[0].toUpperCase()));
+    box.appendChild(createFallbackThumbnail(asset));
   }
+  content.appendChild(box);
 
   content.appendChild(el('h2', '', asset.name));
   content.appendChild(el('div', 'sub', `${asset.category || asset.relPath} \u00B7 ${asset.fileCount} files \u00B7 ${fmtBytes(asset.sizeBytes)}`));
@@ -1301,7 +1431,9 @@ function renderAssetDetail(content, asset) {
 
 function renderContainerDetail(content, { node, scan }) {
   const head = el('div', 'detail-head');
-  head.appendChild(el('div', 'folder-glyph', (node.name[0] || '?').toUpperCase()));
+  const glyph = el('div', 'folder-glyph');
+  glyph.appendChild(iconSpan('folder', 'glyph-icon'));
+  head.appendChild(glyph);
   const tb = el('div', 'detail-title-block');
   tb.appendChild(el('h2', '', node.name));
   tb.appendChild(el('div', 'sub', node.rel));
@@ -1337,7 +1469,9 @@ function renderContainerDetail(content, { node, scan }) {
 
 function renderLibraryDetail(content, { scan, addedAt }) {
   const head = el('div', 'detail-head');
-  head.appendChild(el('div', 'folder-glyph', (scan.name[0] || '?').toUpperCase()));
+  const glyph = el('div', 'folder-glyph');
+  glyph.appendChild(iconSpan('package', 'glyph-icon'));
+  head.appendChild(glyph);
   const tb = el('div', 'detail-title-block');
   tb.appendChild(el('h2', '', scan.name));
   tb.appendChild(el('div', 'sub', scan.path));
@@ -1537,9 +1671,26 @@ function bindUi() {
     refresh();
   });
   const searchInput = $('#search');
+  const searchClear = $('#search-clear');
+  if (searchClear) {
+    searchClear.appendChild(iconSpan('x', 'clear-icon'));
+    searchClear.addEventListener('click', () => {
+      state.search = '';
+      searchInput.value = '';
+      searchClear.classList.add('hidden');
+      searchInput.focus();
+      renderGrid();
+      renderViewHead();
+    });
+  }
+
   let searchTimer = 0;
   searchInput.addEventListener('input', (e) => {
     state.search = e.target.value;
+    if (searchClear) {
+      if (state.search.length > 0) searchClear.classList.remove('hidden');
+      else searchClear.classList.add('hidden');
+    }
     clearTimeout(searchTimer);
     searchTimer = setTimeout(() => {
       renderGrid();
@@ -1549,6 +1700,24 @@ function bindUi() {
   $('#theme-select').addEventListener('change', (e) => {
     applyTheme(e.target.value, true);
   });
+
+  const btnToggleInspector = $('#btn-toggle-inspector');
+  if (btnToggleInspector) {
+    btnToggleInspector.appendChild(iconSpan('panelRight', 'toggle-icon'));
+    btnToggleInspector.addEventListener('click', () => toggleInspector());
+  }
+
+  const btnCollapseDetail = $('#btn-collapse-detail');
+  if (btnCollapseDetail) {
+    btnCollapseDetail.appendChild(iconSpan('x', 'collapse-icon'));
+    btnCollapseDetail.addEventListener('click', () => toggleInspector(false));
+  }
+
+  const btnSidebarAddLib = $('#btn-sidebar-add-lib');
+  if (btnSidebarAddLib) {
+    btnSidebarAddLib.insertBefore(iconSpan('plus', 'btn-icon'), btnSidebarAddLib.firstChild);
+    btnSidebarAddLib.addEventListener('click', () => $('#btn-add-library').click());
+  }
 
   const grid = $('#grid');
   grid.addEventListener('keydown', (e) => {
@@ -1609,6 +1778,7 @@ function bindUi() {
         if (state.search) {
           state.search = '';
           searchInput.value = '';
+          if (searchClear) searchClear.classList.add('hidden');
           renderGrid();
           renderViewHead();
         } else {
@@ -1620,7 +1790,7 @@ function bindUi() {
 
   initTagPopover();
   makeResizer($('#split-left'), $('#sidebar'), { min: 200, max: 520, saveKey: 'av.layout.sidebar' });
-  makeResizer($('#split-right'), $('#detail'), { invert: true, min: 300, max: 620, saveKey: 'av.layout.detail' });
+  makeResizer($('#split-right'), $('#detail'), { invert: true, min: 260, max: 620, saveKey: 'av.layout.detail' });
 }
 
 init().catch((err) => {

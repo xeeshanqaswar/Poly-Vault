@@ -17,6 +17,7 @@
       <div class="toolbar-actions">
         <div class="search-wrap">
           <input id="search" type="search" placeholder="Search assets..." autocomplete="off" />
+          <button id="search-clear" class="search-clear hidden" title="Clear search" aria-label="Clear search"></button>
           <div class="filter-wrap">
             <button id="btn-tag-filter" class="toolbar-btn" title="Filter assets by tags">
               Tags <span id="filter-count" class="filter-count"></span>
@@ -53,16 +54,9 @@
         </div>
         <div id="lib-list" class="lib-list"></div>
         <div id="sidebar-empty" class="empty-hint">
-          <p>No libraries yet.</p>
-          <p class="hint-sm">Add a folder with this layout:</p>
-          <pre>Assets
-  3d/
-    Chair/
-      preview.png
-      chair.fbx
-  2d/
-    Grass/
-      grass.jpg</pre>
+          <div class="empty-hint-title">Your asset library starts here</div>
+          <p class="hint-sm">Add a folder containing your game assets to browse and organize them.</p>
+          <button id="btn-sidebar-add-lib" class="toolbar-btn primary sidebar-add-btn">Add Library</button>
         </div>
       </aside>
 
@@ -70,19 +64,25 @@
 
       <main id="main">
         <div id="view-head">
-          <div id="breadcrumb" class="breadcrumb"></div>
+          <div class="view-head-bar">
+            <div id="breadcrumb" class="breadcrumb"></div>
+            <button id="btn-toggle-inspector" class="inspector-toggle-btn" title="Toggle Inspector" aria-label="Toggle Inspector"></button>
+          </div>
           <div id="tag-filter" class="tag-filter"></div>
         </div>
         <div id="grid-wrap">
           <div id="grid" class="grid"></div>
+          <div id="empty-state" class="empty-state"></div>
         </div>
-        <div id="empty-state" class="empty-state"></div>
       </main>
 
       <div class="splitter" id="split-right" title="Drag to resize details panel"></div>
 
       <aside id="detail" class="detail">
-        <div id="detail-title" class="panel-title">Details</div>
+        <div class="detail-header-row">
+          <div id="detail-title" class="panel-title">Details</div>
+          <button id="btn-collapse-detail" class="collapse-detail-btn" title="Collapse Details" aria-label="Collapse Details"></button>
+        </div>
         <div id="detail-nobody" class="empty-hint">Select a library, folder, or asset to see details.</div>
         <div id="detail-content" class="detail-content hidden"></div>
       </aside>
