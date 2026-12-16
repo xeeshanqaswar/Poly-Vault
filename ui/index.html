@@ -16,8 +16,10 @@
       </div>
       <div class="toolbar-actions">
         <div class="search-wrap">
-          <input id="search" type="search" placeholder="Search assets..." autocomplete="off" />
-          <button id="search-clear" class="search-clear hidden" title="Clear search" aria-label="Clear search"></button>
+          <div class="search-input-wrap">
+            <input id="search" type="search" placeholder="Search assets..." autocomplete="off" />
+            <button id="search-clear" class="search-clear hidden" title="Clear search" aria-label="Clear search"></button>
+          </div>
           <div class="filter-wrap">
             <button id="btn-tag-filter" class="toolbar-btn" title="Filter assets by tags">
               Tags <span id="filter-count" class="filter-count"></span>
@@ -41,13 +43,16 @@
           <option value="dark">Dark</option>
           <option value="light">Light</option>
         </select>
-        <div class="server-status" title="Local Unity bridge server">
-          <span id="server-dot" class="dot"></span>
-          <span id="server-state">connecting</span>
-        </div>
-        <div class="unity-status" title="Unity Editor project connection (active when the bridge is polling)">
-          <span id="unity-dot" class="dot"></span>
-          <span id="unity-state">unity: unknown</span>
+        <div class="status-pill" id="status-pill" title="Bridge and Unity connection status">
+          <div class="server-status" title="Local Unity bridge server">
+            <span id="server-dot" class="dot"></span>
+            <span id="server-state">Bridge</span>
+          </div>
+          <span class="status-sep" aria-hidden="true"></span>
+          <div class="unity-status" title="Unity Editor project connection (active when the bridge is polling)">
+            <span id="unity-dot" class="dot"></span>
+            <span id="unity-state">Unity off</span>
+          </div>
         </div>
       </div>
     </header>

@@ -266,7 +266,9 @@ async function init() {
 function setServerState(online) {
   state.online = online;
   $('#server-dot').className = `dot ${online ? 'online' : 'offline'}`;
-  $('#server-state').textContent = online ? 'bridge: online' : 'bridge: offline';
+  $('#server-state').textContent = online ? 'Bridge' : 'Bridge off';
+  const serverWrap = $('.server-status');
+  if (serverWrap) serverWrap.title = `Local Unity bridge server: ${online ? 'online' : 'offline'}`;
   const b = $('#btn-update');
   if (b) b.disabled = !online;
   renderUnityState();
@@ -281,13 +283,11 @@ function renderUnityState() {
   const dot = $('#unity-dot');
   const label = $('#unity-state');
   if (!dot || !label) return;
-  if (!state.online || !state.unityUp) {
-    dot.className = 'dot offline';
-    label.textContent = 'unity: not connected';
-  } else {
-    dot.className = 'dot unity';
-    label.textContent = 'unity: connected';
-  }
+  const connected = state.online && state.unityUp;
+  dot.className = connected ? 'dot unity' : 'dot offline';
+  label.textContent = connected ? 'Unity' : 'Unity off';
+  const unityWrap = $('.unity-status');
+  if (unityWrap) unityWrap.title = `Unity Editor project connection: ${connected ? 'connected' : 'not connected'}`;
 }
 
 async function pollUnityStatus() {
@@ -1774,7 +1774,7 @@ function bindUi() {
   withIcon('btn-update', 'refresh');
   withIcon('btn-add-library', 'plus');
   withIcon('btn-collapse-all', 'chevronsUp');
-  const sw = document.querySelector('.search-wrap');
+  const sw = document.querySelector('.search-input-wrap') || document.querySelector('.search-wrap');
   if (sw && typeof sw.insertBefore === 'function') sw.insertBefore(iconSpan('search', 'search-glyph'), sw.firstChild);
   $('#btn-add-library').addEventListener('click', async () => {
     state.libsMeta = (await assetVault.addLibrary()).libraries || [];
