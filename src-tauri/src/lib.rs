@@ -4,6 +4,7 @@ mod commands;
 mod enrichment;
 mod library;
 mod mcp;
+mod package_crawler;
 mod paths;
 mod state;
 mod store;

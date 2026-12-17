@@ -12,6 +12,7 @@ pub const MAX_TAGS: usize = 64;
 pub struct EnrichItem {
     pub path: String,
     pub name: String,
+    pub candidates: Vec<String>,
 }
 
 pub struct EnrichmentState {

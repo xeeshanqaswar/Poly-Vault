@@ -1,10 +1,14 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::package_crawler::{
+    cache_key_for_file, cache_key_for_folder, file_fingerprint, FolderStat, PackageCacheEntry,
+    PackageCacheFile, PackageSummary,
+};
 use crate::paths::{compare_names, hash_string, rel_path};
 use crate::store::system_time_iso;
 use crate::time::now_iso;
@@ -47,7 +51,7 @@ const SCRIPT_EXTENSIONS: &[&str] = &[".cs", ".dll", ".asmdef", ".asmref", ".shad
 const MATERIAL_EXTENSIONS: &[&str] = &[".mat", ".mtl", ".physicmaterial", ".physicsmaterial"];
 
 const IGNORED_DIR_NAMES: &[&str] = &[
-    ".git", ".svn", ".hg", ".ds_store", "node_modules", "__pycache__", "thumbs",
+    ".git", ".svn", ".hg", ".ds_store", ".polyvault", "node_modules", "__pycache__", "thumbs",
     "thumbnails", "previews", "temp", "tmp",
 ];
 
@@ -94,6 +98,14 @@ pub struct Asset {
     pub created: Option<String>,
     pub updated: Option<String>,
     pub description: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub contained_kinds: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub contained_kind_counts: BTreeMap<String, u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub render_pipelines: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package_summary: Option<PackageSummary>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -401,6 +413,131 @@ fn max_updated(nodes: &[TreeNode], fallback: Option<String>) -> Option<String> {
     }
 }
 
+fn merge_summaries(entries: &[&PackageCacheEntry]) -> Option<PackageSummary> {
+    let valid: Vec<&PackageCacheEntry> = entries.iter().copied().filter(|e| e.valid).collect();
+    if valid.is_empty() {
+        return None;
+    }
+    if valid.len() == 1 {
+        return Some(valid[0].summary.clone());
+    }
+
+    let mut entry_count = 0usize;
+    let mut kind_counts: BTreeMap<String, u32> = BTreeMap::new();
+    let mut kinds_set: BTreeSet<String> = BTreeSet::new();
+    let mut folder_counts: HashMap<String, u32> = HashMap::new();
+    let mut pipelines: BTreeSet<String> = BTreeSet::new();
+    let mut sample_files: Vec<String> = Vec::new();
+    let mut seen_samples: HashSet<String> = HashSet::new();
+    let mut unity_info = None;
+    let mut readme_excerpt = String::new();
+
+    for entry in valid {
+        let s = &entry.summary;
+        entry_count += s.entry_count;
+        for k in &s.contained_kinds {
+            kinds_set.insert(k.clone());
+        }
+        for (k, count) in &s.contained_kind_counts {
+            *kind_counts.entry(k.clone()).or_insert(0) += count;
+        }
+        for f in &s.top_folders {
+            *folder_counts.entry(f.path.clone()).or_insert(0) += f.count;
+        }
+        for p in &s.render_pipelines {
+            pipelines.insert(p.clone());
+        }
+        if unity_info.is_none() {
+            unity_info = s.unity_info.clone();
+        }
+        if readme_excerpt.is_empty() && !s.readme_excerpt.is_empty() {
+            readme_excerpt = s.readme_excerpt.clone();
+        }
+        for sample in &s.sample_files {
+            if sample_files.len() < 20 && seen_samples.insert(sample.clone()) {
+                sample_files.push(sample.clone());
+            }
+        }
+    }
+
+    let mut top_folders: Vec<FolderStat> = folder_counts
+        .into_iter()
+        .map(|(path, count)| FolderStat { path, count })
+        .collect();
+    top_folders.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.path.cmp(&b.path)));
+    top_folders.truncate(10);
+
+    Some(PackageSummary {
+        entry_count,
+        contained_kinds: kinds_set.into_iter().collect(),
+        contained_kind_counts: kind_counts,
+        top_folders,
+        render_pipelines: pipelines.into_iter().collect(),
+        unity_info,
+        readme_excerpt,
+        sample_files,
+    })
+}
+
+fn attach_cached_summary(
+    lib_root: &Path,
+    asset_dir: &Path,
+    importables: &[Importable],
+    cache: Option<&PackageCacheFile>,
+) -> (
+    Vec<String>,
+    BTreeMap<String, u32>,
+    Vec<String>,
+    Option<PackageSummary>,
+) {
+    let Some(cache) = cache else {
+        return (Vec::new(), BTreeMap::new(), Vec::new(), None);
+    };
+
+    let pkg_files: Vec<&Importable> = importables
+        .iter()
+        .filter(|i| i.kind.eq_ignore_ascii_case("unitypackage"))
+        .collect();
+
+    if !pkg_files.is_empty() {
+        let mut matched: Vec<&PackageCacheEntry> = Vec::new();
+        for pkg in pkg_files {
+            let p = Path::new(&pkg.path);
+            let key = cache_key_for_file(lib_root, p);
+            if let Some(entry) = cache.entries.get(&key) {
+                if let Some((size, mtime)) = file_fingerprint(p) {
+                    if entry.size_bytes == size && entry.modified_ms == mtime {
+                        matched.push(entry);
+                    }
+                }
+            }
+        }
+        if let Some(summary) = merge_summaries(&matched) {
+            return (
+                summary.contained_kinds.clone(),
+                summary.contained_kind_counts.clone(),
+                summary.render_pipelines.clone(),
+                Some(summary),
+            );
+        }
+        return (Vec::new(), BTreeMap::new(), Vec::new(), None);
+    }
+
+    let folder_key = cache_key_for_folder(lib_root, asset_dir);
+    if let Some(entry) = cache.entries.get(&folder_key) {
+        if entry.valid {
+            return (
+                entry.summary.contained_kinds.clone(),
+                entry.summary.contained_kind_counts.clone(),
+                entry.summary.render_pipelines.clone(),
+                Some(entry.summary.clone()),
+            );
+        }
+    }
+
+    (Vec::new(), BTreeMap::new(), Vec::new(), None)
+}
+
 type TagsFn<'a> = &'a dyn Fn(&Path) -> Vec<String>;
 type MetaFn<'a> = &'a dyn Fn(&Path) -> String;
 
@@ -411,6 +548,7 @@ fn scan_directory(
     depth: usize,
     get_tags: TagsFn<'_>,
     get_meta: MetaFn<'_>,
+    cache: Option<&PackageCacheFile>,
 ) -> Option<TreeNode> {
     let name = filename(abs);
     if depth > 0 {
@@ -467,6 +605,8 @@ fn scan_directory(
         let size_bytes = size_of(&files);
         let counts = kind_counts(&importables);
         let description = get_meta(abs);
+        let (contained_kinds, contained_kind_counts, render_pipelines, package_summary) =
+            attach_cached_summary(Path::new(&lib.path), abs, &importables, cache);
 
         let asset = Asset {
             id: format!("{}:{}", lib.id, hash_string(&abs.to_string_lossy())),
@@ -491,6 +631,10 @@ fn scan_directory(
             created: created.clone(),
             updated: updated.clone(),
             description: description.clone(),
+            contained_kinds,
+            contained_kind_counts,
+            render_pipelines,
+            package_summary,
         };
 
         return Some(TreeNode {
@@ -520,7 +664,7 @@ fn scan_directory(
         } else {
             format!("{rel}/{child_name}")
         };
-        if let Some(node) = scan_directory(lib, &dir, &child_rel, depth + 1, get_tags, get_meta) {
+        if let Some(node) = scan_directory(lib, &dir, &child_rel, depth + 1, get_tags, get_meta, cache) {
             children.push(node);
         }
     }
@@ -607,7 +751,17 @@ fn empty_scan(lib: &LibraryEntry) -> LibraryScan {
     }
 }
 
+#[allow(dead_code)]
 pub fn scan_library(lib: &LibraryEntry, get_tags: TagsFn<'_>, get_meta: MetaFn<'_>) -> LibraryScan {
+    scan_library_with_cache(lib, get_tags, get_meta, None)
+}
+
+pub fn scan_library_with_cache(
+    lib: &LibraryEntry,
+    get_tags: TagsFn<'_>,
+    get_meta: MetaFn<'_>,
+    cache: Option<&PackageCacheFile>,
+) -> LibraryScan {
     let root = Path::new(&lib.path);
     let entries = match fs::read_dir(root) {
         Ok(entries) => entries,
@@ -625,7 +779,7 @@ pub fn scan_library(lib: &LibraryEntry, get_tags: TagsFn<'_>, get_meta: MetaFn<'
             continue;
         }
         let abs = root.join(&name);
-        if let Some(node) = scan_directory(lib, &abs, &name, 1, get_tags, get_meta) {
+        if let Some(node) = scan_directory(lib, &abs, &name, 1, get_tags, get_meta, cache) {
             tree.push(node);
         }
     }
@@ -660,10 +814,20 @@ pub fn scan_library(lib: &LibraryEntry, get_tags: TagsFn<'_>, get_meta: MetaFn<'
     }
 }
 
+#[allow(dead_code)]
 pub fn scan_all(
     libraries: &[LibraryEntry],
     tags: &HashMap<String, Vec<String>>,
     meta: &HashMap<String, Value>,
+) -> Vec<LibraryScan> {
+    scan_all_with_cache(libraries, tags, meta, &HashMap::new())
+}
+
+pub fn scan_all_with_cache(
+    libraries: &[LibraryEntry],
+    tags: &HashMap<String, Vec<String>>,
+    meta: &HashMap<String, Value>,
+    caches: &HashMap<String, PackageCacheFile>,
 ) -> Vec<LibraryScan> {
     libraries
         .iter()
@@ -680,7 +844,8 @@ pub fn scan_all(
                     .unwrap_or("")
                     .to_string()
             };
-            scan_library(lib, &get_tags, &get_meta)
+            let cache = caches.get(&crate::paths::key(&lib.path));
+            scan_library_with_cache(lib, &get_tags, &get_meta, cache)
         })
         .collect()
 }

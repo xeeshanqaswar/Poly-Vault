@@ -8,12 +8,16 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Map, Value};
 use tokio::sync::Mutex as AsyncMutex;
 
-use crate::autotags::derive_tags;
+use crate::autotags::{derive_package_tags, derive_tags};
 use crate::enrichment::{
     merge_meta_entry, EnrichItem, EnrichmentState, MAX_TAGS, MIN_GAP_MS, WORKERS,
 };
-use crate::library::{scan_all, LibraryEntry, LibraryScan, TreeNode};
+use crate::library::{scan_all_with_cache, Asset, LibraryEntry, LibraryScan, TreeNode};
 use crate::mcp::{AgentSession, MAX_EXPORTS};
+use crate::package_crawler::{
+    cache_key_for_file, cache_key_for_folder, crawl_folder_manifest, crawl_unitypackage,
+    file_fingerprint, load_library_cache, save_library_cache, PackageCacheFile,
+};
 use crate::paths::{hash_string, key, resolve};
 use crate::store::{seed_exports, seed_jobs, seed_libraries, seed_meta, seed_tags, JsonStore};
 use crate::time::now_iso;
@@ -25,6 +29,25 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct CrawlStatus {
+    pub mode: &'static str,
+    pub total: usize,
+    pub done: usize,
+    pub message: String,
+}
+
+impl CrawlStatus {
+    pub fn to_value(&self) -> Value {
+        json!({
+            "state": if self.mode.is_empty() { "idle" } else { self.mode },
+            "total": self.total,
+            "done": self.done,
+            "message": self.message,
+        })
+    }
+}
+
 pub struct AppState {
     pub version: String,
     pub settings: Mutex<JsonStore>,
@@ -33,6 +56,9 @@ pub struct AppState {
     pub meta: Mutex<JsonStore>,
     pub exports: Mutex<JsonStore>,
     pub agents: Mutex<HashMap<String, AgentSession>>,
+    pub package_caches: Mutex<HashMap<String, PackageCacheFile>>,
+    pub crawl_lock: Mutex<()>,
+    pub crawl_status: Mutex<CrawlStatus>,
     pub unity_seen: AtomicI64,
     pub enrichment: AsyncMutex<EnrichmentState>,
     pub bridge_host: String,
@@ -73,6 +99,12 @@ impl AppState {
                 seed_exports(),
             )),
             agents: Mutex::new(HashMap::new()),
+            package_caches: Mutex::new(HashMap::new()),
+            crawl_lock: Mutex::new(()),
+            crawl_status: Mutex::new(CrawlStatus {
+                mode: "idle",
+                ..CrawlStatus::default()
+            }),
             unity_seen: AtomicI64::new(0),
             enrichment: AsyncMutex::new(EnrichmentState::default()),
             bridge_host,
@@ -178,6 +210,12 @@ impl AppState {
             .filter(|l| l.get("id").and_then(Value::as_str) != Some(id))
             .collect();
         lock(&self.settings).set("libraries", Value::Array(libs.clone()));
+        let active_keys: HashSet<String> = self
+            .libraries()
+            .into_iter()
+            .map(|l| key(&l.path))
+            .collect();
+        lock(&self.package_caches).retain(|k, _| active_keys.contains(k));
         libs
     }
 
@@ -267,11 +305,295 @@ impl AppState {
         description.to_string()
     }
 
+    fn load_or_get_caches(&self, libs: &[LibraryEntry]) -> HashMap<String, PackageCacheFile> {
+        let mut guard = lock(&self.package_caches);
+        for lib in libs {
+            let lib_key = key(&lib.path);
+            if !guard.contains_key(&lib_key) {
+                let loaded = load_library_cache(Path::new(&lib.path));
+                guard.insert(lib_key, loaded);
+            }
+        }
+        guard.clone()
+    }
+
     pub fn scan_libraries(&self) -> Vec<LibraryScan> {
         let libs = self.libraries();
         let tags = self.tags_map();
         let meta = self.meta_map();
-        scan_all(&libs, &tags, &meta)
+        let caches = self.load_or_get_caches(&libs);
+        scan_all_with_cache(&libs, &tags, &meta, &caches)
+    }
+
+    pub fn crawl_status_value(&self) -> Value {
+        lock(&self.crawl_status).to_value()
+    }
+
+    pub fn internal_paths_for_asset(&self, library_path: &str, asset: &Asset) -> Vec<String> {
+        let lib_root = Path::new(library_path);
+        let caches = lock(&self.package_caches);
+        let Some(cache) = caches.get(&key(lib_root)) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        for imp in &asset.importables {
+            if !imp.kind.eq_ignore_ascii_case("unitypackage") {
+                continue;
+            }
+            let rel_key = cache_key_for_file(lib_root, Path::new(&imp.path));
+            if let Some(entry) = cache.entries.get(&rel_key) {
+                for p in &entry.internal_paths {
+                    if seen.insert(p.clone()) {
+                        out.push(p.clone());
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    pub fn crawl_missing_packages(&self) -> Vec<LibraryScan> {
+        let _crawl_guard = lock(&self.crawl_lock);
+        let libs = self.libraries();
+        let mut caches = self.load_or_get_caches(&libs);
+        let initial_scans = {
+            let tags = self.tags_map();
+            let meta = self.meta_map();
+            scan_all_with_cache(&libs, &tags, &meta, &caches)
+        };
+
+        let mut pending_pkgs: Vec<(String, PathBuf, PathBuf, Asset)> = Vec::new();
+        let mut pending_folders: Vec<(String, PathBuf, Asset)> = Vec::new();
+        let mut seen_keys_per_lib: HashMap<String, HashSet<String>> = HashMap::new();
+
+        for scan in &initial_scans {
+            let lib_root = PathBuf::from(&scan.path);
+            let lib_key = key(&lib_root);
+            let cache = caches.entry(lib_key.clone()).or_default();
+            let seen = seen_keys_per_lib.entry(lib_key.clone()).or_default();
+
+            for asset in &scan.assets {
+                let pkg_files: Vec<PathBuf> = asset
+                    .importables
+                    .iter()
+                    .filter(|i| i.kind.eq_ignore_ascii_case("unitypackage"))
+                    .map(|i| PathBuf::from(&i.path))
+                    .collect();
+
+                if !pkg_files.is_empty() {
+                    for pkg_path in pkg_files {
+                        let rel_key = cache_key_for_file(&lib_root, &pkg_path);
+                        seen.insert(rel_key.clone());
+                        let up_to_date = match (cache.entries.get(&rel_key), file_fingerprint(&pkg_path)) {
+                            (Some(entry), Some((size, mtime))) => {
+                                entry.size_bytes == size && entry.modified_ms == mtime
+                            }
+                            _ => false,
+                        };
+                        if !up_to_date {
+                            pending_pkgs.push((lib_key.clone(), lib_root.clone(), pkg_path, asset.clone()));
+                        }
+                    }
+                } else if asset.importable {
+                    let folder_path = PathBuf::from(&asset.folder);
+                    let rel_key = cache_key_for_folder(&lib_root, &folder_path);
+                    seen.insert(rel_key.clone());
+                    let mtime = file_fingerprint(&folder_path).map(|(_, m)| m).unwrap_or(0);
+                    let up_to_date = cache
+                        .entries
+                        .get(&rel_key)
+                        .map(|e| e.size_bytes == asset.size_bytes && e.modified_ms == mtime)
+                        .unwrap_or(false);
+                    if !up_to_date {
+                        pending_folders.push((lib_key.clone(), lib_root.clone(), asset.clone()));
+                    }
+                }
+            }
+        }
+
+        let total_work = pending_pkgs.len() + pending_folders.len();
+        let mut dirty_libs: HashSet<String> = HashSet::new();
+
+        for (lib_key, seen) in &seen_keys_per_lib {
+            if let Some(cache) = caches.get_mut(lib_key) {
+                let before = cache.entries.len();
+                cache.entries.retain(|k, _| seen.contains(k));
+                if cache.entries.len() != before {
+                    dirty_libs.insert(lib_key.clone());
+                }
+            }
+        }
+
+        if total_work > 0 {
+            {
+                let mut status = lock(&self.crawl_status);
+                status.mode = "crawling";
+                status.total = total_work;
+                status.done = 0;
+                status.message = format!("Indexing packages… 0/{total_work}");
+            }
+
+            let mut done = 0usize;
+            for (lib_key, lib_root, pkg_path, asset) in pending_pkgs {
+                let mut entry = crawl_unitypackage(&lib_root, &pkg_path);
+                if entry.valid && !entry.tags_seeded {
+                    let derived = derive_package_tags(
+                        &asset.name,
+                        &asset.category,
+                        &entry.internal_paths,
+                        &entry.summary,
+                    );
+                    if !derived.is_empty() {
+                        let mut merged: Vec<String> =
+                            self.tags_for(&asset.folder).into_iter().chain(derived).collect();
+                        merged.sort();
+                        merged.dedup();
+                        merged.truncate(MAX_TAGS);
+                        self.set_tags(&asset.folder, merged);
+                    }
+                    entry.tags_seeded = true;
+                }
+                let rel_key = entry.rel_path.clone();
+                caches.entry(lib_key.clone()).or_default().entries.insert(rel_key, entry);
+                dirty_libs.insert(lib_key);
+                done += 1;
+                let mut status = lock(&self.crawl_status);
+                status.done = done;
+                status.message = format!("Indexing packages… {done}/{total_work}");
+            }
+
+            for (lib_key, lib_root, asset) in pending_folders {
+                let folder_path = PathBuf::from(&asset.folder);
+                let mtime = file_fingerprint(&folder_path).map(|(_, m)| m).unwrap_or(0);
+                let mut rel_files = Vec::new();
+                let mut disk_files = Vec::new();
+                for imp in &asset.importables {
+                    rel_files.push(imp.rel.clone());
+                    disk_files.push(PathBuf::from(&imp.path));
+                }
+                if let Ok(read_dir) = fs::read_dir(&folder_path) {
+                    for ent in read_dir.flatten() {
+                        let p = ent.path();
+                        if p.is_file() {
+                            let fname = p
+                                .file_name()
+                                .map(|n| n.to_string_lossy().to_string())
+                                .unwrap_or_default();
+                            let lower = fname.to_ascii_lowercase();
+                            if lower == "package.json" || lower == "readme" || lower.starts_with("readme.") {
+                                disk_files.push(p);
+                            }
+                        }
+                    }
+                }
+                let mut entry = crawl_folder_manifest(
+                    &lib_root,
+                    &folder_path,
+                    &rel_files,
+                    &disk_files,
+                    asset.size_bytes,
+                    mtime,
+                );
+                let has_docs = entry.summary.unity_info.is_some()
+                    || !entry.summary.readme_excerpt.is_empty();
+                if has_docs && !entry.tags_seeded {
+                    let derived = derive_package_tags(
+                        &asset.name,
+                        &asset.category,
+                        &rel_files,
+                        &entry.summary,
+                    );
+                    if !derived.is_empty() {
+                        let mut merged: Vec<String> =
+                            self.tags_for(&asset.folder).into_iter().chain(derived).collect();
+                        merged.sort();
+                        merged.dedup();
+                        merged.truncate(MAX_TAGS);
+                        self.set_tags(&asset.folder, merged);
+                    }
+                    entry.tags_seeded = true;
+                }
+                let rel_key = entry.rel_path.clone();
+                caches.entry(lib_key.clone()).or_default().entries.insert(rel_key, entry);
+                dirty_libs.insert(lib_key);
+                done += 1;
+                let mut status = lock(&self.crawl_status);
+                status.done = done;
+                status.message = format!("Indexing packages… {done}/{total_work}");
+            }
+
+            {
+                let mut status = lock(&self.crawl_status);
+                status.mode = "idle";
+                status.total = 0;
+                status.done = 0;
+                status.message.clear();
+            }
+        }
+
+        for lib_key in &dirty_libs {
+            if let Some(cache) = caches.get(lib_key) {
+                save_library_cache(Path::new(lib_key), cache);
+            }
+        }
+
+        {
+            let mut guard = lock(&self.package_caches);
+            for (k, v) in &caches {
+                guard.insert(k.clone(), v.clone());
+            }
+        }
+
+        if total_work == 0 {
+            initial_scans
+        } else {
+            let tags = self.tags_map();
+            let meta = self.meta_map();
+            scan_all_with_cache(&libs, &tags, &meta, &caches)
+        }
+    }
+
+    pub fn build_enrich_candidates(asset: &Asset) -> Vec<String> {
+        let mut candidates = Vec::new();
+        for imp in &asset.importables {
+            if imp.kind.eq_ignore_ascii_case("unitypackage") {
+                if let Some(stem) = Path::new(&imp.name).file_stem().and_then(|s| s.to_str()) {
+                    candidates.push(stem.to_string());
+                }
+            }
+        }
+        if let Some(summary) = &asset.package_summary {
+            if let Some(info) = &summary.unity_info {
+                if !info.display_name.is_empty() {
+                    candidates.push(info.display_name.clone());
+                }
+            }
+            for folder in &summary.top_folders {
+                let parts: Vec<&str> = folder.path.split('/').filter(|s| !s.is_empty()).collect();
+                let segment = if parts.first().map(|s| s.eq_ignore_ascii_case("Assets")).unwrap_or(false)
+                    && parts.len() >= 2
+                {
+                    parts[1]
+                } else if let Some(first) = parts.first() {
+                    first
+                } else {
+                    ""
+                };
+                let lower = segment.to_ascii_lowercase();
+                if !segment.is_empty()
+                    && !matches!(
+                        lower.as_str(),
+                        "assets" | "packages" | "prefabs" | "models" | "scripts" | "textures"
+                            | "materials" | "resources" | "scenes" | "shaders" | "audio"
+                    )
+                {
+                    candidates.push(segment.to_string());
+                }
+            }
+        }
+        candidates.push(asset.name.clone());
+        candidates
     }
 
     pub fn run_update(&self, scope: &Value) -> (Vec<LibraryScan>, Vec<Value>) {
@@ -353,6 +675,7 @@ impl AppState {
                         item.name
                     },
                     path: item.path,
+                    candidates: item.candidates,
                 });
                 added += 1;
             }
@@ -422,7 +745,12 @@ async fn lane(state: Arc<AppState>) {
         }
 
         let started = Instant::now();
-        let result = unity_store::find_and_fetch_description(&item.name).await;
+        let candidates = if item.candidates.is_empty() {
+            vec![item.name.clone()]
+        } else {
+            item.candidates.clone()
+        };
+        let result = unity_store::find_and_fetch_description_candidates(&candidates).await;
 
         let found = result
             .get("found")

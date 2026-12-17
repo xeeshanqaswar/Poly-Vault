@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -6,6 +6,7 @@ use std::sync::Mutex;
 use serde_json::{json, Value};
 
 use crate::library::{Asset, LibraryScan};
+use crate::package_crawler::is_unity_kind_ext;
 use crate::paths;
 use crate::state::AppState;
 use crate::time::now_iso;
@@ -18,7 +19,7 @@ const MAX_LIMIT: usize = 50;
 const MAX_EXPORT_FILES: usize = 2000;
 const MAX_RECORDED_FILES: usize = 200;
 const MAX_COPY_BYTES: u64 = 2 * 1024 * 1024 * 1024;
-const IGNORED_MARKERS: &[&str] = &[".assetvault-ignore", ".nomedia", ".DS_Store", "Thumbs.db"];
+const IGNORED_MARKERS: &[&str] = &[".assetvault-ignore", ".nomedia", ".DS_Store", "Thumbs.db", ".polyvault"];
 
 #[derive(Debug)]
 pub struct AgentError {
@@ -198,7 +199,7 @@ fn collect_sources(asset: &Asset) -> Vec<(PathBuf, String)> {
 }
 
 fn asset_summary(asset: &Asset, library: &LibraryScan) -> Value {
-    json!({
+    let mut out = json!({
         "assetId": asset.id,
         "name": asset.name,
         "libraryId": asset.library_id,
@@ -211,24 +212,243 @@ fn asset_summary(asset: &Asset, library: &LibraryScan) -> Value {
         "sizeBytes": asset.size_bytes,
         "folder": asset.folder,
         "description": asset.description,
-    })
+    });
+    if !asset.contained_kinds.is_empty() {
+        out["containedKinds"] = json!(asset.contained_kinds);
+    }
+    if !asset.contained_kind_counts.is_empty() {
+        out["containedKindCounts"] = json!(asset.contained_kind_counts);
+    }
+    if !asset.render_pipelines.is_empty() {
+        out["renderPipelines"] = json!(asset.render_pipelines);
+    }
+    if let Some(summary) = &asset.package_summary {
+        out["entryCount"] = json!(summary.entry_count);
+        if !summary.top_folders.is_empty() {
+            out["topFolders"] = json!(summary
+                .top_folders
+                .iter()
+                .take(5)
+                .collect::<Vec<_>>());
+        }
+    }
+    out
 }
 
-fn matches_query(asset: &Asset, query: Option<&str>) -> bool {
-    let Some(query) = query.filter(|q| !q.is_empty()) else {
-        return true;
+fn split_search_tokens(raw: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut prev_lower = false;
+
+    for ch in raw.chars() {
+        if !ch.is_ascii_alphanumeric() {
+            if !current.is_empty() {
+                tokens.push(current.to_ascii_lowercase());
+                current.clear();
+            }
+            prev_lower = false;
+            continue;
+        }
+        if prev_lower && ch.is_ascii_uppercase() && !current.is_empty() {
+            tokens.push(current.to_ascii_lowercase());
+            current.clear();
+        }
+        current.push(ch);
+        prev_lower = ch.is_ascii_lowercase();
+    }
+    if !current.is_empty() {
+        tokens.push(current.to_ascii_lowercase());
+    }
+    tokens
+}
+
+fn singularize(token: &str) -> String {
+    if token.len() > 4 && token.ends_with("ies") {
+        return format!("{}y", &token[..token.len() - 3]);
+    }
+    if token.len() > 4 && token.ends_with("es") && !token.ends_with("ses") {
+        return token[..token.len() - 2].to_string();
+    }
+    if token.len() > 3 && token.ends_with('s') && !token.ends_with("ss") {
+        return token[..token.len() - 1].to_string();
+    }
+    token.to_string()
+}
+
+fn token_variants(token: &str) -> Vec<String> {
+    let base = singularize(token);
+    let mut out = vec![token.to_string()];
+    if base != token {
+        out.push(base.clone());
+    }
+    let aliases: &[&str] = match base.as_str() {
+        "car" | "truck" | "vehicle" => &["car", "vehicle", "truck"],
+        "tree" | "plant" | "foliage" | "vegetation" => &["tree", "plant", "foliage", "vegetation"],
+        "sfx" | "sound" | "audio" | "music" => &["sfx", "sound", "audio", "music"],
+        "vfx" | "particle" | "effect" | "fx" => &["vfx", "particle", "effect"],
+        "model" | "mesh" | "3d" => &["model", "mesh"],
+        "gun" | "weapon" | "sword" => &["gun", "weapon", "sword"],
+        "ui" | "hud" | "interface" => &["ui", "hud", "interface"],
+        _ => &[],
     };
-    let needle = query.to_lowercase();
-    let mut haystack = vec![
-        asset.name.clone(),
-        asset.category.clone(),
-        asset.rel_path.clone(),
-        asset.kind.clone(),
-        asset.description.clone(),
-    ];
-    haystack.extend(asset.kinds.iter().cloned());
-    haystack.extend(asset.tags.iter().cloned());
-    haystack.join(" ").to_lowercase().contains(&needle)
+    for a in aliases {
+        if !out.iter().any(|x| x == a) {
+            out.push((*a).to_string());
+        }
+    }
+    out
+}
+
+fn text_matches_variants(haystack: &str, variants: &[String]) -> bool {
+    variants.iter().any(|v| haystack.contains(v))
+}
+
+struct SearchMatch {
+    score: i32,
+    matched_terms: Vec<String>,
+    matched_files: Vec<String>,
+}
+
+fn score_asset_query(
+    asset: &Asset,
+    internal_paths: &[String],
+    query: Option<&str>,
+) -> Option<SearchMatch> {
+    let Some(raw) = query.map(str::trim).filter(|q| !q.is_empty()) else {
+        return Some(SearchMatch {
+            score: 1,
+            matched_terms: Vec::new(),
+            matched_files: Vec::new(),
+        });
+    };
+
+    let needle = raw.to_ascii_lowercase();
+    let mut query_tokens = split_search_tokens(raw);
+    if query_tokens.is_empty() {
+        query_tokens.push(needle.clone());
+    }
+    query_tokens.dedup();
+
+    let name_lower = asset.name.to_ascii_lowercase();
+    let display_name_lower = asset
+        .package_summary
+        .as_ref()
+        .and_then(|s| s.unity_info.as_ref())
+        .map(|u| u.display_name.to_ascii_lowercase())
+        .unwrap_or_default();
+    let tags_lower = asset.tags.join(" ").to_ascii_lowercase();
+    let meta_lower = format!(
+        "{} {} {} {} {}",
+        asset.category,
+        asset.rel_path,
+        asset.kind,
+        asset.kinds.join(" "),
+        asset.contained_kinds.join(" ")
+    )
+    .to_ascii_lowercase();
+    let pipelines_lower = asset.render_pipelines.join(" ").to_ascii_lowercase();
+    let desc_lower = format!(
+        "{} {} {}",
+        asset.description,
+        asset
+            .package_summary
+            .as_ref()
+            .and_then(|s| s.unity_info.as_ref())
+            .map(|u| format!("{} {}", u.description, u.keywords.join(" ")))
+            .unwrap_or_default(),
+        asset
+            .package_summary
+            .as_ref()
+            .map(|s| s.readme_excerpt.as_str())
+            .unwrap_or("")
+    )
+    .to_ascii_lowercase();
+
+    let mut score = 0i32;
+    if name_lower == needle || (!display_name_lower.is_empty() && display_name_lower == needle) {
+        score += 200;
+    } else if name_lower.contains(&needle)
+        || (!display_name_lower.is_empty() && display_name_lower.contains(&needle))
+    {
+        score += 90;
+    }
+
+    let mut matched_terms = Vec::new();
+    let mut file_hits: HashMap<String, i32> = HashMap::new();
+
+    for token in &query_tokens {
+        let variants = token_variants(token);
+        let mut token_hit = false;
+
+        if text_matches_variants(&name_lower, &variants)
+            || text_matches_variants(&display_name_lower, &variants)
+        {
+            score += 24;
+            token_hit = true;
+        }
+        if text_matches_variants(&tags_lower, &variants) {
+            score += 18;
+            token_hit = true;
+        }
+        if text_matches_variants(&meta_lower, &variants)
+            || text_matches_variants(&pipelines_lower, &variants)
+        {
+            score += 14;
+            token_hit = true;
+        }
+        if text_matches_variants(&desc_lower, &variants) {
+            score += 10;
+            token_hit = true;
+        }
+
+        let mut internal_match_count = 0usize;
+        for path in internal_paths {
+            let lower = path.to_ascii_lowercase();
+            if text_matches_variants(&lower, &variants) {
+                internal_match_count += 1;
+                *file_hits.entry(path.clone()).or_insert(0) += 1;
+                token_hit = true;
+            }
+        }
+        for imp in &asset.importables {
+            let lower = format!("{} {}", imp.name, imp.rel).to_ascii_lowercase();
+            if text_matches_variants(&lower, &variants) {
+                internal_match_count += 1;
+                *file_hits.entry(imp.rel.clone()).or_insert(0) += 1;
+                token_hit = true;
+            }
+        }
+        if internal_match_count > 0 {
+            score += 12 + (internal_match_count.min(10) as i32);
+        }
+
+        if token_hit {
+            matched_terms.push(token.clone());
+        }
+    }
+
+    let min_required = if query_tokens.len() <= 2 {
+        query_tokens.len()
+    } else {
+        query_tokens.len().div_ceil(2).max(2)
+    };
+    if matched_terms.len() < min_required {
+        return None;
+    }
+
+    if matched_terms.len() == query_tokens.len() {
+        score += 100;
+    }
+
+    let mut ranked_files: Vec<(String, i32)> = file_hits.into_iter().collect();
+    ranked_files.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let matched_files: Vec<String> = ranked_files.into_iter().take(5).map(|(p, _)| p).collect();
+
+    Some(SearchMatch {
+        score,
+        matched_terms,
+        matched_files,
+    })
 }
 
 fn arg_str<'a>(args: &'a Value, name: &str) -> Option<&'a str> {
@@ -341,18 +561,20 @@ pub fn tools_json() -> Vec<Value> {
     vec![
         json!({
             "name": "poly_vault_list_libraries",
-            "description": "List the asset libraries registered in Poly Vault, with asset counts and filesystem roots.",
+            "description": "List asset libraries registered in Poly Vault with asset/file counts, contained asset kinds, top categories, and top tags.",
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
         }),
         json!({
             "name": "poly_vault_search_assets",
-            "description": "Search indexed assets by free text (name, category, tags, description). Returns compact asset summaries.",
+            "description": "Search indexed assets and crawled .unitypackage contents using multi-term ranked matching (names, tags, descriptions, render pipelines, and internal package file paths). Returns relevance-ranked summaries with matched file snippets.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "query": { "type": "string", "description": "Free-text query. Omit to list assets." },
+                    "query": { "type": "string", "description": "Free-text multi-word query (searches names, tags, descriptions, and internal package files). Omit to list assets." },
                     "libraryId": { "type": "string" },
-                    "kind": { "type": "string", "description": "mesh, texture, audio, unitypackage, ..." },
+                    "kind": { "type": "string", "description": "Match asset format or contained asset kind: mesh, prefab, script, shader, texture, material, audio, scene, unitypackage, ..." },
+                    "containsKind": { "type": "string", "description": "Filter specifically by a crawled asset kind inside a package (prefab, mesh, script, shader, ...)." },
+                    "renderPipeline": { "type": "string", "description": "Filter by detected Unity render pipeline: URP, HDRP, or Built-in." },
                     "tag": { "type": "string" },
                     "limit": { "type": "integer", "minimum": 1, "maximum": 50 }
                 },
@@ -361,13 +583,32 @@ pub fn tools_json() -> Vec<Value> {
         }),
         json!({
             "name": "poly_vault_get_asset",
-            "description": "Get one asset by assetId or exact name: description, tags, importable files and preview path.",
+            "description": "Get detailed info for one asset by assetId or name: description, tags, contained kinds, render pipelines, crawled package manifest (Unity package.json, README excerpt, top folders, sample files), preview path, and disk importables.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "assetId": { "type": "string" },
                     "name": { "type": "string" },
                     "libraryId": { "type": "string" }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "poly_vault_list_asset_files",
+            "description": "Browse or search files inside a .unitypackage archive or an unpacked asset folder with filtering and pagination, so you can verify exact prefabs, scripts, shaders, or models before exporting.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "assetId": { "type": "string" },
+                    "name": { "type": "string" },
+                    "libraryId": { "type": "string" },
+                    "query": { "type": "string", "description": "Filter internal paths by substring/keywords." },
+                    "kind": { "type": "string", "description": "Filter by kind: prefab, mesh, script, shader, texture, material, audio, scene, ..." },
+                    "extension": { "type": "string", "description": "Filter by file extension, e.g. '.prefab' or 'cs'." },
+                    "folderPrefix": { "type": "string", "description": "Filter paths starting with this prefix (e.g. 'Assets/Polygon/Prefabs')." },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 200 },
+                    "offset": { "type": "integer", "minimum": 0 }
                 },
                 "additionalProperties": false
             }
@@ -579,15 +820,40 @@ fn call_tool(state: &AppState, name: &str, args: &Value, session: &AgentSession)
     match name {
         "poly_vault_list_libraries" => {
             let libraries: Vec<Value> = state
-                .scan_libraries()
+                .crawl_missing_packages()
                 .iter()
                 .map(|lib| {
+                    let mut cat_counts: HashMap<String, u32> = HashMap::new();
+                    let mut tag_counts: HashMap<String, u32> = HashMap::new();
+                    let mut contained_counts: BTreeMap<String, u32> = BTreeMap::new();
+                    for asset in &lib.assets {
+                        if !asset.category.is_empty() {
+                            *cat_counts.entry(asset.category.clone()).or_insert(0) += 1;
+                        }
+                        for tag in &asset.tags {
+                            *tag_counts.entry(tag.clone()).or_insert(0) += 1;
+                        }
+                        for (k, c) in &asset.contained_kind_counts {
+                            *contained_counts.entry(k.clone()).or_insert(0) += c;
+                        }
+                    }
+                    let mut top_cats: Vec<(String, u32)> = cat_counts.into_iter().collect();
+                    top_cats.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+                    top_cats.truncate(15);
+
+                    let mut top_tags: Vec<(String, u32)> = tag_counts.into_iter().collect();
+                    top_tags.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+                    top_tags.truncate(25);
+
                     json!({
                         "libraryId": lib.id,
                         "name": lib.name,
                         "path": lib.path,
                         "assetCount": lib.assets.len(),
                         "fileCount": lib.file_count,
+                        "containedKindCounts": contained_counts,
+                        "topCategories": top_cats.into_iter().map(|(c, n)| json!({ "category": c, "count": n })).collect::<Vec<_>>(),
+                        "topTags": top_tags.into_iter().map(|(t, n)| json!({ "tag": t, "count": n })).collect::<Vec<_>>(),
                     })
                 })
                 .collect();
@@ -597,11 +863,14 @@ fn call_tool(state: &AppState, name: &str, args: &Value, session: &AgentSession)
         "poly_vault_search_assets" => {
             let limit = clamp_limit(args);
             let kind = arg_str(args, "kind").map(str::to_lowercase);
+            let contains_kind = arg_str(args, "containsKind").map(str::to_lowercase);
+            let render_pipeline = arg_str(args, "renderPipeline").map(str::to_lowercase);
             let tag = arg_str(args, "tag").map(str::to_lowercase);
             let library_id = arg_str(args, "libraryId");
             let query = arg_str(args, "query");
-            let mut hits = Vec::new();
-            for lib in state.scan_libraries() {
+
+            let mut scored_hits: Vec<(i32, String, Value)> = Vec::new();
+            for lib in state.crawl_missing_packages() {
                 if let Some(id) = library_id.filter(|s| !s.is_empty()) {
                     if lib.id != id {
                         continue;
@@ -609,7 +878,23 @@ fn call_tool(state: &AppState, name: &str, args: &Value, session: &AgentSession)
                 }
                 for asset in &lib.assets {
                     if let Some(kind) = &kind {
-                        if &asset.kind != kind && !asset.kinds.iter().any(|k| k == kind) {
+                        let matches_disk = &asset.kind == kind || asset.kinds.iter().any(|k| k == kind);
+                        let matches_contained = asset.contained_kinds.iter().any(|k| k == kind);
+                        if !matches_disk && !matches_contained {
+                            continue;
+                        }
+                    }
+                    if let Some(ck) = &contains_kind {
+                        if !asset.contained_kinds.iter().any(|k| k == ck) {
+                            continue;
+                        }
+                    }
+                    if let Some(rp) = &render_pipeline {
+                        if !asset
+                            .render_pipelines
+                            .iter()
+                            .any(|p| p.to_ascii_lowercase() == *rp)
+                        {
                             continue;
                         }
                     }
@@ -618,22 +903,39 @@ fn call_tool(state: &AppState, name: &str, args: &Value, session: &AgentSession)
                             continue;
                         }
                     }
-                    if !matches_query(asset, query) {
+                    let internal_paths = state.internal_paths_for_asset(&lib.path, asset);
+                    let Some(m) = score_asset_query(asset, &internal_paths, query) else {
                         continue;
+                    };
+                    let mut summary = asset_summary(asset, &lib);
+                    if query.is_some() {
+                        summary["score"] = json!(m.score);
+                        if !m.matched_terms.is_empty() {
+                            summary["matchedTerms"] = json!(m.matched_terms);
+                        }
+                        if !m.matched_files.is_empty() {
+                            summary["matchedFiles"] = json!(m.matched_files);
+                        }
                     }
-                    hits.push(asset_summary(asset, &lib));
+                    scored_hits.push((m.score, asset.name.to_lowercase(), summary));
                 }
             }
-            let total = hits.len();
+            scored_hits.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+            let total = scored_hits.len();
+            let returned: Vec<Value> = scored_hits
+                .into_iter()
+                .take(limit)
+                .map(|(_, _, v)| v)
+                .collect();
             Ok(json!({
                 "total": total,
-                "returned": hits.into_iter().take(limit).collect::<Vec<Value>>(),
+                "returned": returned,
                 "query": query.unwrap_or(""),
             }))
         }
 
         "poly_vault_get_asset" => {
-            let libraries = state.scan_libraries();
+            let libraries = state.crawl_missing_packages();
             let (asset, library) = resolve_asset(&libraries, args)?;
             let mut out = asset_summary(asset, library);
             out["category"] = json!(asset.category);
@@ -644,9 +946,16 @@ fn call_tool(state: &AppState, name: &str, args: &Value, session: &AgentSession)
                 .as_ref()
                 .map(|p| json!({ "path": p.path, "rel": p.rel }))
                 .unwrap_or(Value::Null);
+            if let Some(summary) = &asset.package_summary {
+                out["packageSummary"] = json!(summary);
+            }
+            let total_importables = asset.importables.len();
+            out["totalImportables"] = json!(total_importables);
+            out["importablesTruncated"] = json!(total_importables > MAX_RECORDED_FILES);
             out["importables"] = json!(asset
                 .importables
                 .iter()
+                .take(MAX_RECORDED_FILES)
                 .map(|item| json!({
                     "name": item.name,
                     "rel": item.rel,
@@ -655,6 +964,109 @@ fn call_tool(state: &AppState, name: &str, args: &Value, session: &AgentSession)
                 }))
                 .collect::<Vec<Value>>());
             Ok(out)
+        }
+
+        "poly_vault_list_asset_files" => {
+            let libraries = state.crawl_missing_packages();
+            let (asset, library) = resolve_asset(&libraries, args)?;
+
+            let limit = args
+                .get("limit")
+                .and_then(Value::as_u64)
+                .map(|n| (n as usize).clamp(1, 200))
+                .unwrap_or(50);
+            let offset = args.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
+            let query_tokens = arg_str(args, "query")
+                .map(split_search_tokens)
+                .unwrap_or_default();
+            let kind_filter = arg_str(args, "kind").map(str::to_ascii_lowercase);
+            let ext_filter = arg_str(args, "extension")
+                .map(|e| e.trim_start_matches('.').to_ascii_lowercase())
+                .filter(|e| !e.is_empty());
+            let prefix_filter = arg_str(args, "folderPrefix")
+                .map(|p| p.replace('\\', "/").trim_matches('/').to_ascii_lowercase())
+                .filter(|p| !p.is_empty());
+
+            let internal = state.internal_paths_for_asset(&library.path, asset);
+            let (source, all_entries): (&str, Vec<(String, String, String, String)>) =
+                if !internal.is_empty() {
+                    let entries = internal
+                        .into_iter()
+                        .map(|p| {
+                            let name = p.rsplit('/').next().unwrap_or(&p).to_string();
+                            let ext = Path::new(&name)
+                                .extension()
+                                .map(|e| e.to_string_lossy().to_ascii_lowercase())
+                                .unwrap_or_default();
+                            let kind = is_unity_kind_ext(&ext).to_string();
+                            (p, name, kind, ext)
+                        })
+                        .collect();
+                    ("unitypackage", entries)
+                } else {
+                    let entries = asset
+                        .importables
+                        .iter()
+                        .map(|item| {
+                            let ext = item.kind.to_ascii_lowercase();
+                            let kind = is_unity_kind_ext(&ext).to_string();
+                            (item.rel.clone(), item.name.clone(), kind, ext)
+                        })
+                        .collect();
+                    ("filesystem", entries)
+                };
+
+            let filtered: Vec<Value> = all_entries
+                .into_iter()
+                .filter(|(p, _name, kind, ext)| {
+                    if let Some(kf) = &kind_filter {
+                        if kind != kf {
+                            return false;
+                        }
+                    }
+                    if let Some(ef) = &ext_filter {
+                        if ext != ef {
+                            return false;
+                        }
+                    }
+                    let lower = p.to_ascii_lowercase();
+                    if let Some(pf) = &prefix_filter {
+                        if !lower.starts_with(pf) {
+                            return false;
+                        }
+                    }
+                    if !query_tokens.is_empty() {
+                        for t in &query_tokens {
+                            let variants = token_variants(t);
+                            if !text_matches_variants(&lower, &variants) {
+                                return false;
+                            }
+                        }
+                    }
+                    true
+                })
+                .map(|(p, name, kind, ext)| {
+                    json!({
+                        "path": p,
+                        "name": name,
+                        "kind": kind,
+                        "ext": ext,
+                    })
+                })
+                .collect();
+
+            let total = filtered.len();
+            let page: Vec<Value> = filtered.into_iter().skip(offset).take(limit).collect();
+
+            Ok(json!({
+                "assetId": asset.id,
+                "assetName": asset.name,
+                "source": source,
+                "total": total,
+                "offset": offset,
+                "limit": limit,
+                "files": page,
+            }))
         }
 
         "poly_vault_export_asset" => export_asset(state, args, Some(session)),
@@ -755,7 +1167,7 @@ fn handle_message(
                 "protocolVersion": PROTOCOL_VERSION,
                 "capabilities": { "tools": { "listChanged": false } },
                 "serverInfo": { "name": "poly-vault", "version": state.version },
-                "instructions": "Poly Vault indexes local 3D/2D asset libraries. Search, inspect, then export assets into the project folder you are working in.",
+                "instructions": "Poly Vault indexes local 3D/2D asset libraries and crawls .unitypackage manifests. Use poly_vault_list_libraries to see categories/tags, poly_vault_search_assets to find matching packages (including internal package files), poly_vault_get_asset and poly_vault_list_asset_files to verify contents, then poly_vault_export_asset to copy into your project.",
             }),
         );
         return (Some(payload), Some(session_id));
@@ -944,7 +1356,7 @@ mod tests {
             Some(&session),
         );
         let tools = list.unwrap()["result"]["tools"].as_array().unwrap().len();
-        assert_eq!(tools, 5);
+        assert_eq!(tools, 6);
 
         let target = export_dir(&dir);
         let (export, _) = handle_rpc(
@@ -990,5 +1402,143 @@ mod tests {
             Some(&session),
         );
         assert_eq!(blocked.unwrap()["result"]["isError"], true);
+    }
+
+    #[tokio::test]
+    async fn crawls_unitypackages_searches_contents_and_caches_in_library() {
+        use flate2::write::GzEncoder;
+        use flate2::Compression;
+        use std::io::Write;
+
+        fn hdr(name: &str, size: usize) -> [u8; 512] {
+            let mut h = [0u8; 512];
+            let nb = name.as_bytes();
+            h[..nb.len()].copy_from_slice(nb);
+            h[100..108].copy_from_slice(b"0000644\0");
+            h[108..116].copy_from_slice(b"0000000\0");
+            h[116..124].copy_from_slice(b"0000000\0");
+            h[124..136].copy_from_slice(format!("{size:011o}\0").as_bytes());
+            h[136..148].copy_from_slice(b"00000000000\0");
+            h[148..156].copy_from_slice(b"        ");
+            h[156] = b'0';
+            h[257..263].copy_from_slice(b"ustar\0");
+            h[263..265].copy_from_slice(b"00");
+            let sum: u32 = h.iter().map(|&b| b as u32).sum();
+            h[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+            h
+        }
+
+        fn build_pkg(items: &[(&str, &str, &[u8])]) -> Vec<u8> {
+            let mut enc = GzEncoder::new(Vec::new(), Compression::default());
+            for (guid, p, data) in items {
+                enc.write_all(&hdr(&format!("{guid}/asset"), data.len())).unwrap();
+                enc.write_all(data).unwrap();
+                let pad = (512 - (data.len() % 512)) % 512;
+                if pad > 0 {
+                    enc.write_all(&vec![0u8; pad]).unwrap();
+                }
+                enc.write_all(&hdr(&format!("{guid}/pathname"), p.len())).unwrap();
+                enc.write_all(p.as_bytes()).unwrap();
+                let pad = (512 - (p.len() % 512)) % 512;
+                if pad > 0 {
+                    enc.write_all(&vec![0u8; pad]).unwrap();
+                }
+            }
+            enc.write_all(&[0u8; 1024]).unwrap();
+            enc.finish().unwrap()
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let lib_root = dir.path().join("ExtLib");
+        let pack_dir = lib_root.join("Environments/MysteryBundle");
+        fs::create_dir_all(&pack_dir).unwrap();
+        let pkg_bytes = build_pkg(&[
+            ("1111aaaa2222bbbb3333cccc4444dddd", "Assets/Forest/Prefabs/PineTree_01.prefab", b"prefab"),
+            ("2222aaaa2222bbbb3333cccc4444dddd", "Assets/Forest/Models/PineTree.fbx", b"fbx"),
+            ("3333aaaa2222bbbb3333cccc4444dddd", "Assets/Forest/Shaders/WindFoliage.shadergraph", b"shader"),
+            ("4444aaaa2222bbbb3333cccc4444dddd", "Assets/Forest/README.md", b"Stylized URP pine forest kit."),
+        ]);
+        fs::write(pack_dir.join("ForestPack.unitypackage"), pkg_bytes).unwrap();
+
+        let state = std::sync::Arc::new(AppState::new(dir.path().join("data")));
+        state.add_library(&lib_root.to_string_lossy());
+
+        let (init, session) = handle_rpc(
+            &state,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": { "protocolVersion": PROTOCOL_VERSION, "clientInfo": { "name": "test", "version": "1" } }
+            }),
+            None,
+        );
+        assert!(init.is_some());
+        let session = session.unwrap();
+
+        // Multi-word query targeting internal .unitypackage content ("pine tree")
+        let (search, _) = handle_rpc(
+            &state,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "poly_vault_search_assets",
+                    "arguments": { "query": "pine trees", "kind": "mesh", "renderPipeline": "URP" }
+                }
+            }),
+            Some(&session),
+        );
+        let search_json = search.unwrap();
+        let sc = &search_json["result"]["structuredContent"];
+        assert_eq!(sc["total"], 1);
+        assert_eq!(sc["returned"][0]["name"], "MysteryBundle");
+        assert!(sc["returned"][0]["matchedFiles"].as_array().unwrap().len() >= 1);
+
+        // Cache file is persisted inside the library directory
+        assert!(lib_root.join(".polyvault/package-cache.json").is_file());
+
+        // Inspect detailed manifest + list internal files
+        let (get_res, _) = handle_rpc(
+            &state,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "poly_vault_get_asset",
+                    "arguments": { "name": "MysteryBundle" }
+                }
+            }),
+            Some(&session),
+        );
+        let get_sc = &get_res.unwrap()["result"]["structuredContent"];
+        assert_eq!(get_sc["kind"], "unitypackage");
+        assert!(get_sc["packageSummary"]["readmeExcerpt"]
+            .as_str()
+            .unwrap()
+            .contains("Stylized URP"));
+
+        let (files_res, _) = handle_rpc(
+            &state,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": {
+                    "name": "poly_vault_list_asset_files",
+                    "arguments": { "name": "MysteryBundle", "kind": "shader" }
+                }
+            }),
+            Some(&session),
+        );
+        let files_sc = &files_res.unwrap()["result"]["structuredContent"];
+        assert_eq!(files_sc["source"], "unitypackage");
+        assert_eq!(files_sc["total"], 1);
+        assert_eq!(
+            files_sc["files"][0]["path"],
+            "Assets/Forest/Shaders/WindFoliage.shadergraph"
+        );
     }
 }

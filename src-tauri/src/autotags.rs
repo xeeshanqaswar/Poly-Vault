@@ -204,6 +204,8 @@ fn tags_from_category(category: &str) -> Vec<String> {
     tags.into_iter().collect()
 }
 
+use crate::package_crawler::PackageSummary;
+
 /// Derives a sorted, unique, lowercase tag set from a store product name,
 /// category path, and description — mirrors `deriveTags` in autoTags.js.
 pub fn derive_tags(name: &str, category: &str, description: &str) -> Vec<String> {
@@ -218,6 +220,87 @@ pub fn derive_tags(name: &str, category: &str, description: &str) -> Vec<String>
     for tag in tags_from_category(category) {
         tags.insert(tag);
     }
+    tags.into_iter().collect()
+}
+
+fn split_camel_and_sep(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() + 16);
+    let mut prev_lower = false;
+    for ch in input.chars() {
+        if !ch.is_ascii_alphanumeric() {
+            out.push(' ');
+            prev_lower = false;
+            continue;
+        }
+        if prev_lower && ch.is_ascii_uppercase() {
+            out.push(' ');
+        }
+        out.push(ch.to_ascii_lowercase());
+        prev_lower = ch.is_ascii_lowercase();
+    }
+    out
+}
+
+/// Derives offline tags directly from crawled `.unitypackage` internal paths,
+/// package.json / README docs, contained asset kinds, and render pipelines.
+pub fn derive_package_tags(
+    name: &str,
+    category: &str,
+    internal_paths: &[String],
+    summary: &PackageSummary,
+) -> Vec<String> {
+    let mut parts: Vec<String> = Vec::new();
+    parts.push(split_camel_and_sep(name));
+    parts.push(split_camel_and_sep(category));
+
+    if let Some(info) = &summary.unity_info {
+        if !info.display_name.is_empty() {
+            parts.push(split_camel_and_sep(&info.display_name));
+        }
+        if !info.description.is_empty() {
+            parts.push(info.description.to_lowercase());
+        }
+        for kw in &info.keywords {
+            parts.push(kw.to_lowercase());
+        }
+    }
+    if !summary.readme_excerpt.is_empty() {
+        parts.push(summary.readme_excerpt.to_lowercase());
+    }
+    for folder in &summary.top_folders {
+        parts.push(split_camel_and_sep(&folder.path));
+    }
+    for path in internal_paths.iter().take(400) {
+        parts.push(split_camel_and_sep(path));
+    }
+
+    let combined = parts.join(" ");
+    let mut tags: BTreeSet<String> = derive_tags(name, category, &combined)
+        .into_iter()
+        .collect();
+
+    for pipeline in &summary.render_pipelines {
+        let p = pipeline.to_ascii_lowercase();
+        if p == "urp" || p == "hdrp" {
+            tags.insert(p);
+        }
+    }
+
+    for kind in &summary.contained_kinds {
+        if matches!(kind.as_str(), "shader" | "audio" | "animation" | "material" | "texture") {
+            tags.insert(kind.clone());
+        }
+    }
+
+    if let Some(info) = &summary.unity_info {
+        for kw in &info.keywords {
+            let clean = kw.trim().to_ascii_lowercase();
+            if clean.len() >= 2 && clean.len() <= 24 && !STOPWORDS.contains(&clean.as_str()) {
+                tags.insert(clean);
+            }
+        }
+    }
+
     tags.into_iter().collect()
 }
 
@@ -244,5 +327,23 @@ mod tests {
             derive_tags("Template", "Templates > Tools", ""),
             vec!["templates", "tools"]
         );
+    }
+
+    #[test]
+    fn derives_tags_from_crawled_package_paths_and_pipelines() {
+        let mut summary = PackageSummary::default();
+        summary.contained_kinds = vec!["mesh".into(), "prefab".into(), "shader".into()];
+        summary.render_pipelines = vec!["URP".into()];
+        summary.readme_excerpt = "Stylized forest environment".into();
+        let paths = vec![
+            "Assets/Forest/Prefabs/PineTree_01.prefab".to_string(),
+            "Assets/Forest/Shaders/WindFoliage.shadergraph".to_string(),
+        ];
+        let tags = derive_package_tags("MysteryPack", "Environments", &paths, &summary);
+        assert!(tags.contains(&"urp".to_string()));
+        assert!(tags.contains(&"shader".to_string()));
+        assert!(tags.contains(&"vegetation".to_string()));
+        assert!(tags.contains(&"environment".to_string()));
+        assert!(tags.contains(&"stylized".to_string()));
     }
 }

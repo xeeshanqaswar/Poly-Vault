@@ -82,6 +82,49 @@ fn parse_array_content(text: &str, start: usize) -> Option<Value> {
     serde_json::from_str(&text[j..=k]).ok()
 }
 
+static RE_VERSION_NOISE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"(?i)(?:[\[\(][^\]\)]*(?:urp|hdrp|built-?in|unity|lts|v?\d+)[^\]\)]*[\]\)]|\bv?\d+(?:\.\d+){1,3}[a-z0-9]*\b|\b(?:urp|hdrp|built-?in|birp|lts)\b)").unwrap()
+});
+
+fn split_camel_words(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len() + 8);
+    let mut prev_lower = false;
+    for ch in raw.chars() {
+        if prev_lower && ch.is_ascii_uppercase() {
+            out.push(' ');
+        }
+        out.push(ch);
+        prev_lower = ch.is_ascii_lowercase();
+    }
+    out
+}
+
+pub fn clean_store_queries(raw: &str) -> Vec<String> {
+    let trimmed = raw
+        .trim()
+        .trim_end_matches(".unitypackage")
+        .trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+
+    let mut out = Vec::new();
+    let mut push_unique = |candidate: String| {
+        let collapsed = candidate.split_whitespace().collect::<Vec<_>>().join(" ");
+        if collapsed.len() >= 2 && collapsed.len() <= 200 && !out.iter().any(|s: &String| s.eq_ignore_ascii_case(&collapsed)) {
+            out.push(collapsed);
+        }
+    };
+
+    let normalized = trimmed.replace(['_', '-'], " ");
+    let stripped = RE_VERSION_NOISE.replace_all(&normalized, " ").to_string();
+    push_unique(stripped.clone());
+    push_unique(split_camel_words(&stripped));
+    push_unique(normalized);
+    push_unique(trimmed.to_string());
+    out
+}
+
 fn tokenize(name: &str) -> Vec<String> {
     name.to_lowercase()
         .chars()
@@ -92,13 +135,29 @@ fn tokenize(name: &str) -> Vec<String> {
         .collect()
 }
 
+fn strip_noise_tokens(tokens: Vec<String>) -> Vec<String> {
+    const NOISE: &[&str] = &["pack", "package", "bundle", "asset", "assets", "unity", "urp", "hdrp", "pro"];
+    let filtered: Vec<String> = tokens
+        .iter()
+        .filter(|t| !NOISE.contains(&t.as_str()))
+        .cloned()
+        .collect();
+    if filtered.is_empty() {
+        tokens
+    } else {
+        filtered
+    }
+}
+
 fn product_name(product: &Value) -> Vec<String> {
     tokenize(product.get("name").and_then(Value::as_str).unwrap_or(""))
 }
 
 fn pick_best(query: &str, results: &[Value]) -> Option<(Value, f64)> {
     let qw = tokenize(query);
+    let q_core = strip_noise_tokens(qw.clone());
     let qset: std::collections::HashSet<String> = qw.iter().cloned().collect();
+    let qcore_set: std::collections::HashSet<String> = q_core.iter().cloned().collect();
     let mut best: Option<Value> = None;
     let mut best_score = 0.0f64;
 
@@ -109,6 +168,7 @@ fn pick_best(query: &str, results: &[Value]) -> Option<(Value, f64)> {
         }
         let rset: std::collections::HashSet<String> = rw.iter().cloned().collect();
         let common = rset.iter().filter(|w| qset.contains(*w)).count();
+        let common_core = rset.iter().filter(|w| qcore_set.contains(*w)).count();
         let q_len = qw.len();
         let r_len = rw.len();
 
@@ -116,8 +176,12 @@ fn pick_best(query: &str, results: &[Value]) -> Option<(Value, f64)> {
             1.0 / r_len.max(1) as f64
         } else if common == q_len && r_len >= q_len {
             0.5 + q_len as f64 / r_len.max(1) as f64
+        } else if common_core == q_core.len() && !q_core.is_empty() && r_len >= q_core.len() {
+            0.45 + q_core.len() as f64 / r_len.max(1) as f64
         } else if common >= 2.max(((q_len as f64) * 0.75).floor() as usize) {
             common as f64 / q_len.max(r_len) as f64
+        } else if q_core.len() >= 2 && common_core >= 2.max(((q_core.len() as f64) * 0.65).floor() as usize) {
+            0.8 * (common_core as f64 / q_core.len().max(r_len) as f64)
         } else {
             0.0
         };
@@ -237,9 +301,37 @@ fn extract_description(page_html: &str, product_id: &str) -> String {
     }
 }
 
+pub async fn find_and_fetch_description_candidates(candidates: &[String]) -> Value {
+    let mut queries: Vec<String> = Vec::new();
+    for raw in candidates {
+        for q in clean_store_queries(raw) {
+            if !queries.iter().any(|existing| existing.eq_ignore_ascii_case(&q)) {
+                queries.push(q);
+            }
+        }
+    }
+    if queries.is_empty() {
+        return json!({ "found": false, "error": "invalid query" });
+    }
+
+    let mut last_err = json!({ "found": false, "nonexistent": true, "error": "no product found" });
+    for q in queries.into_iter().take(6) {
+        let res = lookup_single(&q).await;
+        if res.get("found").and_then(Value::as_bool).unwrap_or(false) {
+            return res;
+        }
+        last_err = res;
+    }
+    last_err
+}
+
 /// Looks up a Unity Asset Store product by folder name and returns its
 /// description — a direct port of unityAssetStore.js.
 pub async fn find_and_fetch_description(query: &str) -> Value {
+    find_and_fetch_description_candidates(&[query.to_string()]).await
+}
+
+async fn lookup_single(query: &str) -> Value {
     let trimmed = query.trim();
     if trimmed.is_empty() || trimmed.len() > 200 {
         return json!({ "found": false, "error": "invalid query" });
@@ -363,5 +455,12 @@ mod tests {
         ];
         let (best, _) = pick_best("space", &results).unwrap();
         assert_eq!(best.get("id").unwrap(), &json!(2));
+    }
+
+    #[test]
+    fn cleans_versioned_and_camel_case_package_names() {
+        let queries = clean_store_queries("PolygonCity_URP_v2.4.1 [2022.3].unitypackage");
+        assert!(queries.iter().any(|q| q == "PolygonCity"));
+        assert!(queries.iter().any(|q| q == "Polygon City"));
     }
 }

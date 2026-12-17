@@ -104,6 +104,7 @@ fn asset_items(scans: &[LibraryScan]) -> Vec<EnrichItem> {
         .map(|asset| EnrichItem {
             path: asset.folder.clone(),
             name: asset.name.clone(),
+            candidates: AppState::build_enrich_candidates(asset),
         })
         .collect()
 }
@@ -114,9 +115,16 @@ async fn library(State(state): State<Arc<AppState>>) -> Response {
         .await
         .unwrap_or_default();
 
-    if enrichment_enabled() {
-        state.enrichment_request(asset_items(&scans), false).await;
-    }
+    let crawl_state = Arc::clone(&state);
+    let enrich_after = enrichment_enabled();
+    tokio::spawn(async move {
+        let crawled = tokio::task::spawn_blocking(move || crawl_state.crawl_missing_packages())
+            .await
+            .unwrap_or_default();
+        if enrich_after {
+            state.enrichment_request(asset_items(&crawled), false).await;
+        }
+    });
 
     json_res(
         StatusCode::OK,
@@ -125,7 +133,10 @@ async fn library(State(state): State<Arc<AppState>>) -> Response {
 }
 
 async fn enrichment(State(state): State<Arc<AppState>>) -> Response {
-    let status = state.enrichment_status().await;
+    let mut status = state.enrichment_status().await;
+    if let Some(obj) = status.as_object_mut() {
+        obj.insert("crawl".into(), state.crawl_status_value());
+    }
     json_res(StatusCode::OK, json!({ "ok": true, "status": status }))
 }
 
@@ -140,6 +151,7 @@ async fn update(State(state): State<Arc<AppState>>, Json(body): Json<UpdateBody>
     let update_state = Arc::clone(&state);
     let scope_for_run = scope.clone();
     let (libraries, targets) = tokio::task::spawn_blocking(move || {
+        update_state.crawl_missing_packages();
         update_state.run_update(&scope_for_run)
     })
     .await
@@ -147,11 +159,30 @@ async fn update(State(state): State<Arc<AppState>>, Json(body): Json<UpdateBody>
 
     let enabled = enrichment_enabled();
     if enabled && !targets.is_empty() {
+        let mut by_folder: std::collections::HashMap<String, Vec<String>> =
+            std::collections::HashMap::new();
+        for lib in &libraries {
+            for asset in &lib.assets {
+                by_folder.insert(
+                    asset.folder.clone(),
+                    AppState::build_enrich_candidates(asset),
+                );
+            }
+        }
         let items: Vec<EnrichItem> = targets
             .iter()
-            .map(|t| EnrichItem {
-                path: t.get("path").and_then(Value::as_str).unwrap_or("").to_string(),
-                name: t.get("name").and_then(Value::as_str).unwrap_or("").to_string(),
+            .map(|t| {
+                let path = t.get("path").and_then(Value::as_str).unwrap_or("").to_string();
+                let name = t.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+                let candidates = by_folder
+                    .get(&path)
+                    .cloned()
+                    .unwrap_or_else(|| vec![name.clone()]);
+                EnrichItem {
+                    path,
+                    name,
+                    candidates,
+                }
             })
             .collect();
         state.enrichment_request(items, true).await;
@@ -742,7 +773,7 @@ mod tests {
             .json()
             .await
             .unwrap();
-        assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 5);
+        assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 6);
 
         let project = dir.path().join("project");
         let export: Value = client
