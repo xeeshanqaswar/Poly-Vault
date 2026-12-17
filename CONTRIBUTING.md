@@ -10,33 +10,32 @@ all welcome.
   good faith from everyone.
 - **One change per PR.** Small, focused pull requests are much easier to
   review than a bundle of unrelated edits.
-- **Keep the tests green.** `npm run smoke` and `npm run e2e` must pass before
-  a merge (see below).
-- **Match the code style.** The codebase avoids framework dependencies and
-  keeps the renderer dependency-free; follow the existing conventions in the
-  file you touch. Do not add inline comments unless they explain a genuinely
-  non-obvious decision.
+- **Keep the tests green.** `cargo test --manifest-path src-tauri/Cargo.toml`
+  must pass before a merge (see below).
+- **Match the code style.** The backend is pure Rust (Tauri 2 + axum) and the
+  renderer (`ui/`) stays dependency-free; follow the existing conventions in
+  the file you touch. Do not add inline comments unless they explain a
+  genuinely non-obvious decision.
 - **No secrets.** Never commit tokens, certificates, or private data.
 
 ## Getting started
 
 ```powershell
-npm install
-npm start          # run the app (dev)
+cargo run --manifest-path src-tauri/Cargo.toml   # run the app (dev)
 ```
 
-Requirements: [Node.js](https://nodejs.org) 20+ (tested on 24 LTS).
+Requirements: [Rust](https://rustup.rs) toolchain (`1.77+`) and platform WebView
+system dependencies (WebView2 on Windows, WebKitGTK 4.1 on Linux, Xcode CLT on macOS).
 
 ### Running the test suite
 
 ```powershell
-npm run smoke      # headless scanner + bridge test (no window)
-npm run e2e        # boots the real app with a fixture library, checks the UI
+cargo test --manifest-path src-tauri/Cargo.toml
 ```
 
-The e2e test spawns the packaged/dev Electron app with isolated data folders
-via `ASSETVAULT_USER_DATA` and `ASSETVAULT_BOOT_LIBRARY`, so it will never
-touch your real libraries. Both tests must pass before you submit a PR.
+Tests use isolated temporary directories and ephemeral loopback ports, so they
+never touch your real libraries. All Rust unit and HTTP integration tests must
+pass before submitting a PR.
 
 ### Regenerating assets (only when branding/artwork changed)
 

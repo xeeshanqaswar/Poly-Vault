@@ -5,7 +5,7 @@ and its Unity 6 bridge. This is the authoritative reference for *what the
 product does*: full capability list, functional behaviours, API contracts,
 data shapes, and edge cases.
 
-**Product:** Poly Vault · **Version:** 0.4.3 · **Author:** Zeeshan Qaswar ·
+**Product:** Poly Vault · **Version:** 0.5.0 · **Author:** Zeeshan Qaswar ·
 **License:** MIT
 
 Contents:
@@ -260,7 +260,7 @@ RequestBody cap: **2 MB**.
 {
   "ok": true,
   "name": "Poly Vault",
-  "version": "0.4.3",
+  "version": "0.5.0",
   "time": "<ISO>",
   "libraryCount": 1,
   "libraries": [{ "id": "…", "name": "…", "path": "C:\\…" }],
@@ -523,25 +523,22 @@ when the target is empty (skipped when `ASSETVAULT_USER_DATA` is set).
 
 | OS | Command | Artifacts |
 | --- | --- | --- |
-| Windows | `npm run dist` | `dist/PolyVault-Setup-<ver>.exe` (NSIS, x64, unsigned) |
-| Linux | `npm run dist:linux` | AppImage + `.deb` (x64) |
-| macOS | `npm run dist:mac` | DMG + zip (x64 + arm64; unsigned, must run on a Mac) |
+| Windows | `cargo tauri build --bundles nsis` | `src-tauri/target/release/bundle/nsis/Poly Vault_<ver>_x64-setup.exe` |
+| Linux | `cargo tauri build --bundles deb,appimage` | `src-tauri/target/release/bundle/{appimage,deb}/*` |
+| macOS | `cargo tauri build --bundles dmg,app` | `src-tauri/target/<arch>/release/bundle/{dmg,macos}/*` |
 
-Icons (`npm run icons`): `build/icon.ico` (256), `build/icon.png` (512),
-`build/icon.icns` (128/256/512/1024), plus `ui/assets/{logo,icon}.png` and the
-bundled Inter woff2s. CI: `.github/workflows/build.yml` builds all three
-OSes on `v*` tags.
+Icons live in `src-tauri/icons/` (regenerated with `cargo tauri icon branding/icon.png`),
+alongside `ui/assets/{logo,icon}.png` and bundled Inter woff2 fonts.
+CI: `.github/workflows/build.yml` builds Windows, Linux, macOS (`arm64` + `x64`),
+and Unity UPM packages on `v*` tags and workflow dispatch.
 
 ## 18. Verification matrix
 
 | Check | Command | Asserts |
 | --- | --- | --- |
-| Scanner + bridge | `npm run smoke` | detection rules, aggregation, kinds, dates, tags/meta, preview guard, 403s, job state machine, MCP tools + guarded export |
-| Full app | `npm run e2e` | boot with fixture library, tree/cards, container + asset detail, description editor, theme switching, splitters, MCP export + Agents panel |
-| Rust port | `cargo test --manifest-path src-tauri\Cargo.toml` | scanner, bridge routes, MCP session/export parity |
-| Asset pipeline | `npm run icons` | icons/logo/fonts regenerate (used by smoke/e2e build steps) |
+| Unit + HTTP/MCP integration suite | `cargo test --manifest-path src-tauri/Cargo.toml` | scanner rules, aggregation, tags/meta, cascade bulk apply, preview ETag/Last-Modified 304 + 403s, scoped `/api/update`, `/api/enrichment`, import job state machine, and MCP tool exports |
 
-Both tests must pass before a release.
+All Rust tests must pass before a release.
 
 ## 19. Out of scope & roadmap
 

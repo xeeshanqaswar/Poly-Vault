@@ -1,12 +1,7 @@
-node_modules/
-dist/
-out/
+src-tauri/target/
 .release/
 graphify-out/
 *.log
 data/
-build/*.ico
-build/*.png
 .DS_Store
 Thumbs.db
-src-tauri/target/

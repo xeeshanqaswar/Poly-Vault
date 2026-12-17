@@ -29,47 +29,48 @@ Contents:
 ## Architecture
 
 ```
- Electron main (Node)                     Renderer (Chromium)
+ Tauri 2 + Rust (src-tauri)               WebView Renderer (ui/)
  ┌───────────────────────────┐            ┌──────────────────────────┐
- │ src/main/index.js         │  IPC       │ ui/index.html            │
- │   window + dialogs        │◄──────────►│ ui/renderer.js (SPA)     │
+ │ src-tauri/src/lib.rs      │  Tauri IPC │ ui/index.html + tauri.js │
+ │   window + rfd dialogs    │◄──────────►│ ui/renderer.js (SPA)     │
  │   stores (JsonStore)      │            └──────────┬───────────────┘
  │   user-data migration     │                       │ fetch (127.0.0.1)
  │   enrichment queue        │                       │
- │ src/main/enrichment.js  ──┼── HTTPS ──► Unity Asset Store (descriptions)
- │ src/main/autoTags.js      │◄── derived tags
- │ src/main/bridgeServer.js  │ ◄─────────────────────┘
- │   HTTP/1.1 bridge :7100   │        Unity Editor (plugin)
- │   job queue (in-memory)   │ ◄────────────────────────
+ │ unity_store.rs ───────────┼── HTTPS ──► Unity Asset Store (descriptions)
+ │ autotags.rs               │◄── derived tags
+ │ bridge.rs (axum :7100)    │ ◄─────────────────────┘
+ │ mcp.rs (POST /mcp)        │        Unity Editor (plugin)
+ │ state.rs (job queue)      │ ◄────────────────────────
  └───────────────────────────┘  GET  /api/unity/import-jobs
                                 POST /api/unity/import-jobs/{id}/complete
 ```
 
-- The main process owns all state and persistence.
-- The renderer is a plain `<script>` SPA (no framework) talking to the bridge.
-- The **bridge** is the single HTTP surface: it serves the UI **and** the
-  Unity plugin. It is bound to `127.0.0.1` by default (override via
-  `asset-vault-settings.json` → `server`).
+- The Rust backend (`src-tauri/`) owns all filesystem state, indexing, MCP exports,
+  enrichment, and persistence.
+- The renderer (`ui/`) is a plain vanilla `<script>` SPA talking to the loopback bridge
+  and Tauri IPC commands (`ui/tauri.js`).
+- The **bridge** is the single HTTP surface: it serves the UI, coding-agent MCP
+  clients (`POST /mcp`), **and** the Unity plugin on `127.0.0.1:7100` (override
+  via `asset-vault-settings.json` → `server`).
 - The Unity Editor package polls the bridge; the desktop app never pushes.
-- **Enrichment also runs in the main process** (never the renderer, whose CSP
-  only allows loopback), so lookups keep working while the window is busy.
+- **Enrichment also runs in Rust**, so lookups stay bounded without exposing outbound
+  requests from the WebView.
 
 ### Repository layout
 
 ```
-src/main/store.js          JSON-backed persistence (no Electron deps)
-src/main/library.js        scanner: asset/folder detection, aggregation
-src/main/bridgeServer.js   HTTP bridge + job queue + MCP route (exported pure for tests)
-src/main/agentHub.js       MCP JSON-RPC tools, guarded agent exports, session tracking
-src/main/enrichment.js     throttled description/tag queue + meta merge rules
-src/main/autoTags.js       curated keyword/category → tag rules
-src/main/index.js          Electron main, IPC, dialogs, migration, enrichment wiring
-src/preload.js             context-isolated renderer bridge (IPC)
-ui/                        renderer (index.html / style.css / renderer.js)
-tests/smoke.js             headless scanner + bridge + enrichment test
-tests/e2e.js               full-process Electron test with a fixture library
-tools/gen-icon.js          programmatic icon generation (ico / png / icns)
-tools/gen-sample.js        regenerates the bundled sample library
+src-tauri/src/main.rs      binary entrypoint
+src-tauri/src/lib.rs       Tauri builder, single-instance lock, window + bridge spawn
+src-tauri/src/commands.rs  Tauri IPC commands backing window.assetVault
+src-tauri/src/library.rs   scanner: asset/folder detection, aggregation, kind counts
+src-tauri/src/bridge.rs    axum HTTP bridge + job queue + MCP endpoints + unit/HTTP tests
+src-tauri/src/mcp.rs       MCP JSON-RPC tools, guarded agent exports, session tracking
+src-tauri/src/state.rs     AppState, JSON persistence, enrichment queue, migration
+src-tauri/src/store.rs     atomic JSON store with corrupt-file backup recovery
+src-tauri/src/enrichment.rs throttled store lookup queue + manual-description preservation
+src-tauri/src/autotags.rs  curated keyword/category → tag rules
+src-tauri/src/unity_store.rs Unity Asset Store lookup + HTML text extraction
+ui/                        renderer (index.html / style.css / renderer.js / tauri.js)
 unity-plugin/PolyVault/    Unity 6 Editor package (UPM)
 docs/TECHNICAL.md          this file
 ```
@@ -566,87 +567,35 @@ userData folder is `…/Asset Vault`. On first launch under the new name,
 
 ## Packaging & signing
 
-Powered by [electron-builder](https://www.electron.build) —
-see `electron-builder.yml`.
+Powered by **Tauri 2** (`src-tauri/tauri.conf.json`).
 
-**Icons** (`npm run icons` → `tools/gen-icon.js`, pure Node + zlib, no image
-deps, draws the gradient-diamond mark):
+**Icons** (`src-tauri/icons/`, generated via `cargo tauri icon branding/icon.png` if artwork changes):
 
-- `build/icon.ico` — PNG-embedded ICO (256), Windows
-- `build/icon.png` — PNG (512), Linux + AppImage/deb
-- `build/icon.icns` — multi-size ICNS (128/256/512/1024 PNG entries), macOS
+- `icon.ico` — Windows
+- `icon.png`, `32x32.png`, `128x128.png`, `128x128@2x.png` — Linux + AppImage/deb
+- `icon.icns` — macOS
 
-**Targets:**
+**Targets (`src-tauri/target/**/release/bundle/`):**
 
-| OS | electron-builder target | Artifact |
+| OS | Tauri target | Artifact |
 | --- | --- | --- |
-| Windows | `nsis` (x64) | `dist/PolyVault-Setup-<ver>.exe` |
-| Linux | `AppImage` + `deb` (x64) | `dist/PolyVault-<ver>-x86_64.AppImage`, `PolyVault-<ver>-amd64.deb` |
-| macOS | `dmg` + `zip` (x64 + arm64) | `dist/PolyVault-<ver>-{x64,arm64}.{dmg,zip}` |
-
-Every packaging script (`pack`, `dist`, `dist:win`, `dist:linux`, `dist:mac`)
-runs `npm run clean:dist` first, which deletes the whole `dist/` folder via
-`tools/clean-dist.js`. Old installers, blockmaps, AppImages and the previous
-`dist/win-unpacked` tree are removed so a build can never ship a stale file.
+| Windows | `nsis` (`x64`) | `Poly Vault_<ver>_x64-setup.exe` |
+| Linux | `appimage` + `deb` (`x64`) | `Poly Vault_<ver>_amd64.AppImage`, `Poly Vault_<ver>_amd64.deb` |
+| macOS | `dmg` + `app` (`arm64` + `x64`) | `Poly Vault_<ver>_{aarch64,x64}.dmg`, `PolyVault-{arm64,x64}.zip` |
 
 **Signing:**
 
-- Windows `exe` is unsigned by default (SmartScreen prompt). Signing: set
-  `CSC_LINK`/`CSC_KEY_PASSWORD` (or `win.certificateFile`/`Password`).
-- Linux packages need no signing, but `deb` is easiest to install with
-  `sudo dpkg -i` on Debian/Ubuntu.
-- macOS builds use **hardened runtime + entitlements**
-  (`build/entitlements.mac.plist`) and are **signed + notarized when Apple
-  credentials are present**. Requirements:
-  - A paid [Apple Developer Program](https://developer.apple.com/programs/)
-    membership with a **Developer ID Application** certificate.
-  - Notarization needs an **app-specific password** for `APPLE_ID` and your
-    `APPLE_TEAM_ID` (Apple account → *App-specific passwords*).
-  - Without credentials, electron-builder falls back to **ad-hoc signing**
-    (`identity: null` is no longer forced — auto-discovery signs with any
-    installed Developer ID cert). Ad-hoc builds trigger Gatekeeper:
-    right-click → Open, or `xattr -dr com.apple.quarantine` the `.app`.
-  - In CI (`build.yml`), the macOS job injects `CSC_LINK`,
-    `CSC_KEY_PASSWORD` (base64 p12), `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`,
-    and `APPLE_TEAM_ID` as **repo secrets** and only enables
-    `--config.mac.notarize=true` when the Apple ID credentials exist. Set
-    those secrets and tagged builds come out notarized — no Gatekeeper warning.
-  - DMG creation still requires macOS tooling (`hdiutil`), so
-    `npm run dist:mac` must run on a Mac (CI covers this).
-
-**Cross-platform notes:** AppImage files embed the host-OS glibc; build them
-on your oldest supported distro or rely on `APPIMAGE_EXTRACT_AND_RUN=1`.
+- Windows installers are unsigned by default (SmartScreen prompt).
+- Linux packages need no signing; `.deb` installs via `sudo dpkg -i`.
+- macOS builds in CI (`.github/workflows/build.yml`) support Developer ID signing & notarization via `MAC_CSC_LINK`, `MAC_CSC_KEY_PASSWORD`, `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, and `APPLE_TEAM_ID`. Without credentials, macOS builds are ad-hoc signed (right-click → Open or `xattr -dr com.apple.quarantine`).
 
 ---
 
 ## Test harness
 
-- `node tests/smoke.js` — creates a fixture tree (nested, tagged, described),
-  runs `scanLibrary` (asserts aggregation/kinds/dates/tags/descriptions),
-  drives the real `createEnrichment` engine with a fake lookup (asserts
-  auto-fetch, derived tags, dedupe, lookup failures, `force` retry, and that a
-  miss never wipes a manual description), and boots the bridge twice with temp
-  stores (preview auth guard, tags + meta round-trips, 403 for outside-library
-  paths, job queue transitions, the MCP initialize/tools/export flow and its
-  guards, plus an end-to-end check that `GET /api/library`
-  enriches new assets and `POST /api/update` re-checks only the misses).
-- `node tests/e2e.js` — spawns the real Electron main with
-  `ASSETVAULT_USER_DATA` + `ASSETVAULT_BOOT_LIBRARY` + `ASSETVAULT_NO_ENRICH=1`
-  (no network), drives the UI through the
-  HTTP `__diag` actions, and asserts rendered state: library registered,
-  tree rows/cards present, container detail (meta rows, descendant tag chips,
-  cascade toggle, no path text), asset detail (description editor, tag input),
-  the **Import files** list, an MCP agent export into the fixture project folder
-  reflected in the **Agents** popover, theme switching, and the two
-  splitters. Polls are handled by `waitForDiag(action, predicate, what)`, which
-  repeats actions until a timeout while the renderer's 5 s job-poll runs.
-  (`selectRel:<name>`, `selectFirstCard`, `selectCard:<name>`, `selectLib`,
-  `update`, `theme:<name>`, `tag:<name>`, `agentspop` are the available actions.)
-- `cargo test --manifest-path src-tauri/Cargo.toml` — the Rust port's unit and
-  HTTP tests, including the same MCP export/session assertions.
+- `cargo test --manifest-path src-tauri/Cargo.toml` — runs all Rust unit tests and live axum HTTP/MCP integration tests on ephemeral ports (`library`, `enrichment`, `autotags`, `unity_store`, `store`, `paths`, `mcp`, and `bridge` routes including tags, bulk cascade, meta, update, preview caching, job retries/re-imports, and MCP session/exports).
 
-Both tests must pass before a release; they are the final verification step of
-the packaging pipeline documented in the [README](../README.md).
+All Rust tests must pass before a release.
 
 ---
 

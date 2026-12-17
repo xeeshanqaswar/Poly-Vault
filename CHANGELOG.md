@@ -6,10 +6,14 @@ All notable changes to **Poly Vault** are documented here. Format follows
 
 ## [Unreleased]
 
-Comprehensive UX/UI Modernization across presentation, navigation, interaction, accessibility, and visual consistency without rewriting backend functionality or altering IPC/HTTP bridge contracts.
+## [0.5.0] — 2026-12-17
+
+Complete migration from Electron/Node.js to a pure **Tauri 2 + Rust** desktop application across Windows, Linux, and macOS, alongside the UX/UI modernization.
 
 ### Added
 
+- **Pure Rust + Tauri 2 runtime across all platforms** — Windows (`NSIS`), Linux (`.AppImage`, `.deb`), and macOS (`arm64` + `x64` `.dmg`, `.zip`) now ship exclusively on Tauri 2 + Rust (`src-tauri/`), eliminating Electron, `package.json`, `node_modules`, and all Node.js scripts.
+- **Rust integration test parity** — expanded `src-tauri/src/bridge.rs` tests to cover metadata round-trips, bulk tag cascade apply, scoped `/api/update`, `/api/enrichment`, preview caching headers (`If-None-Match` + `If-Modified-Since` 304), containment guards, MCP exports, and re-import job lifecycles.
 - **Design tokens & theme system** — centralized token architecture in `ui/style.css` supporting Default, Dark, and Light themes. Applied dark graphite/slate palette (`#0F1216` canvas, `#181D24` surface) with warm amber-orange accent (`#E8793B`), eliminating legacy purple ambient glows and decorative blur overlays.
 - **Semantic Lucide SVG icons** — integrated lightweight SVG icon system for library headers, folder trees, toolbar actions, status pills, and empty states.
 - **Asset card 4:3 preview & fallback badges** — 4:3 preview container with subtle transparency checkerboard pattern, semantic Lucide category icons (`cube`, `image`, `music`, `package`), and file format badges (`PNG`, `FBX`, `OBJ`, `WAV`) replacing raw single-letter fallbacks.
@@ -19,11 +23,17 @@ Comprehensive UX/UI Modernization across presentation, navigation, interaction, 
 
 ### Changed
 
+- **Bundle identifier updated for macOS** — updated `src-tauri/tauri.conf.json` identifier from `com.polyvault.app` to `com.polyvault.desktop` to satisfy macOS `.app` bundle tooling.
+- **Combined toolbar status & spacing** — merged Bridge and Unity indicators into a single compact `.status-pill`, added clean search-to-Tags spacing (`gap: 8px`), suppressed native duplicate search-cancel icons, and ensured responsive layout down to 1024×720.
 - **Standardized typography & spacing** — strict 4px spacing scale and Inter sans-serif typography hierarchy across toolbar, sidebar, asset grid, metadata inspector, and dialogs.
 - **Card grid layout & clamping** — 2-line title clamping with uniform `min-height: 35px;` and top-right status badges with subtle backdrop blur (`imported`: green, `queued`: amber, `failed`: red, `importable`: accent orange).
 - **Details inspector polish** — container and library headers display semantic folder/package badges instead of raw single-letter blocks; metadata grid formatted with high-contrast labels and `word-break: break-all;` on paths.
 - **Scrollbar & overflow control** — custom 6px scrollbars with hover indicators; strict `overflow-x: hidden;` across sidebar, main grid, and inspector preventing accidental horizontal scrollbar triggers.
 - **Accessibility & reduced motion** — added `prefers-reduced-motion` media queries disabling transitions for sensitive users, enhanced `:focus-visible` keyboard rings, and responsive compaction down to 1024×720 viewports.
+
+### Removed
+
+- **Electron & Node.js runtime removed** — removed `src/`, `package.json`, `package-lock.json`, `electron-builder.yml`, `build/`, `tests/*.js`, and `tools/*.js`.
 
 ## [0.4.3] — 2026-11-18
 

@@ -1,9 +1,6 @@
 'use strict';
 
-// Tauri bootstrap for the shared renderer.
-// The Electron build exposes `assetVault` through the preload script; the Rust
-// build injects this file before renderer.js and maps the same surface onto
-// Tauri commands. No-op when running inside Electron.
+// Tauri IPC bootstrap for the Poly Vault webview renderer.
 (function () {
   if (window.assetVault || !window.__TAURI__ || !window.__TAURI__.core) return;
 

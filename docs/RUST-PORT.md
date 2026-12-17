@@ -1,14 +1,9 @@
-# Rust port (experimental)
+# Rust implementation (Tauri 2)
 
-Branch: `experimental/rust-port`
-
-The desktop shell is being ported from Electron/Node to **Tauri 2 + Rust**.
-The renderer (`ui/`) is intentionally shared: it talks to the local HTTP bridge
-on `127.0.0.1:7100` for everything except six window-level calls, and the Rust
-build exposes those through Tauri commands via `ui/tauri.js`.
-
-The Electron build remains the shipping product until the Rust port reaches
-parity; nothing in `src/`, `tests/e2e.js`, or `electron-builder.yml` changed.
+As of **v0.5.0**, Poly Vault runs exclusively on **Tauri 2 + Rust** (`src-tauri/`)
+across Windows, Linux, and macOS. Electron and Node.js have been removed.
+The renderer (`ui/`) talks to the local axum HTTP bridge on `127.0.0.1:7100`
+and invokes native window/dialog commands through `ui/tauri.js`.
 
 ## Layout
 

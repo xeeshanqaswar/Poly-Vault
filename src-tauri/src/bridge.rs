@@ -986,4 +986,258 @@ mod tests {
             .unwrap();
         assert!(after["unitySeenAt"].as_i64().unwrap_or(0) > 0);
     }
+
+    #[tokio::test]
+    async fn serves_meta_bulk_tags_update_and_reimport() {
+        std::env::set_var("ASSETVAULT_NO_ENRICH", "1");
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("Lib");
+        let chair = root.join("3d/Props/Chair");
+        let vase = root.join("3d/Props/Vase");
+        fs::create_dir_all(&chair).unwrap();
+        fs::create_dir_all(&vase).unwrap();
+        fs::write(chair.join("preview.png"), b"fake-png").unwrap();
+        fs::write(chair.join("chair.fbx"), b"fake-fbx").unwrap();
+        fs::write(vase.join("preview.jpg"), b"fake-jpg").unwrap();
+        fs::write(vase.join("vase.obj"), b"fake-obj").unwrap();
+
+        let state = Arc::new(AppState::new(dir.path().join("data")));
+        let added = state.add_library(&root.to_string_lossy());
+        let lib_id = added[0]["id"].as_str().unwrap().to_string();
+        let base = spawn(Arc::clone(&state)).await;
+        let client = reqwest::Client::new();
+
+        let lib: Value = client
+            .get(format!("{base}/api/library"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let assets = lib["libraries"][0]["assets"].as_array().unwrap();
+        assert_eq!(assets.len(), 2);
+        let chair_folder = assets
+            .iter()
+            .find(|a| a["name"] == "Chair")
+            .unwrap()["folder"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let vase_folder = assets
+            .iter()
+            .find(|a| a["name"] == "Vase")
+            .unwrap()["folder"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let preview_path = assets
+            .iter()
+            .find(|a| a["name"] == "Chair")
+            .unwrap()["preview"]["path"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        // Preview guards + If-Modified-Since revalidation
+        let bad_ext = client
+            .get(format!("{base}/api/preview"))
+            .query(&[("path", chair.join("chair.fbx").to_string_lossy().as_ref())])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_ext.status(), 400);
+
+        let outside_preview = client
+            .get(format!("{base}/api/preview"))
+            .query(&[("path", dir.path().join("outside.png").to_string_lossy().as_ref())])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(outside_preview.status(), 403);
+
+        let prev_ok = client
+            .get(format!("{base}/api/preview"))
+            .query(&[("path", &preview_path)])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(prev_ok.status(), 200);
+        let last_modified = prev_ok
+            .headers()
+            .get("last-modified")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+        let prev_304 = client
+            .get(format!("{base}/api/preview"))
+            .query(&[("path", &preview_path)])
+            .header("If-Modified-Since", &last_modified)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(prev_304.status(), 304);
+
+        // Meta round-trip + outside-library 403
+        let meta_outside = client
+            .put(format!("{base}/api/meta"))
+            .json(&json!({ "path": dir.path().join("outside").to_string_lossy(), "description": "nope" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(meta_outside.status(), 403);
+
+        let meta_put: Value = client
+            .put(format!("{base}/api/meta"))
+            .json(&json!({ "path": &chair_folder, "description": "A wooden chair" }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(meta_put["description"], "A wooden chair");
+
+        let meta_all: Value = client
+            .get(format!("{base}/api/meta"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(
+            meta_all["meta"][crate::paths::key(&chair_folder)]["description"],
+            "A wooden chair"
+        );
+
+        // Bulk tags apply + guards
+        let apply_empty = client
+            .post(format!("{base}/api/tags/apply"))
+            .json(&json!({ "paths": [] }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(apply_empty.status(), 400);
+
+        let apply_outside = client
+            .post(format!("{base}/api/tags/apply"))
+            .json(&json!({ "paths": [dir.path().join("outside.png").to_string_lossy()], "add": ["x"] }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(apply_outside.status(), 403);
+
+        client
+            .put(format!("{base}/api/tags"))
+            .json(&json!({ "path": &chair_folder, "tags": ["wood", "furniture"] }))
+            .send()
+            .await
+            .unwrap();
+
+        let apply_ok: Value = client
+            .post(format!("{base}/api/tags/apply"))
+            .json(&json!({
+                "paths": [&chair_folder, &vase_folder],
+                "add": ["indoor"],
+                "remove": ["wood"]
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(apply_ok["ok"], true);
+        assert_eq!(apply_ok["count"], 2);
+
+        let tags_all: Value = client
+            .get(format!("{base}/api/tags"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(
+            tags_all["tags"][crate::paths::key(&chair_folder)],
+            json!(["furniture", "indoor"])
+        );
+        assert_eq!(
+            tags_all["tags"][crate::paths::key(&vase_folder)],
+            json!(["indoor"])
+        );
+
+        // Scoped update + enrichment status
+        let enrich: Value = client
+            .get(format!("{base}/api/enrichment"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(enrich["ok"], true);
+        assert_eq!(enrich["status"]["state"], "idle");
+
+        let update_res: Value = client
+            .post(format!("{base}/api/update"))
+            .json(&json!({ "scope": { "type": "library", "libId": lib_id } }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(update_res["ok"], true);
+        assert_eq!(update_res["libraries"].as_array().unwrap().len(), 1);
+        assert_eq!(update_res["targets"].as_array().unwrap().len(), 2);
+
+        // Re-import after completion creates a distinct new pending job
+        let job1: Value = client
+            .post(format!("{base}/api/import-job"))
+            .json(&json!({
+                "assetId": "a1",
+                "assetName": "Chair",
+                "category": "3d/Props",
+                "libraryName": "Lib",
+                "assetFolder": &chair_folder,
+                "tags": ["furniture"],
+                "importables": [{ "name": "chair.fbx", "path": "x", "rel": "chair.fbx", "kind": "fbx" }]
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let job1_id = job1["job"]["id"].as_str().unwrap().to_string();
+        client
+            .post(format!("{base}/api/unity/import-jobs/{job1_id}/complete"))
+            .json(&json!({ "note": "done" }))
+            .send()
+            .await
+            .unwrap();
+
+        let job2: Value = client
+            .post(format!("{base}/api/import-job"))
+            .json(&json!({
+                "assetId": "a1",
+                "assetName": "Chair",
+                "category": "3d/Props",
+                "libraryName": "Lib",
+                "assetFolder": &chair_folder,
+                "tags": ["furniture"],
+                "importables": [{ "name": "chair.fbx", "path": "x", "rel": "chair.fbx", "kind": "fbx" }]
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(job2["job"]["status"], "pending");
+        assert_ne!(job2["job"]["id"].as_str().unwrap(), job1_id);
+    }
 }

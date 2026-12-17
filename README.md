@@ -8,11 +8,11 @@
 
 <p align="center">
   <a href="https://github.com/xeeshanqaswar/Poly-Vault"><img src="https://img.shields.io/badge/project-Poly%20Vault-1f6feb" alt="Project"></a>
-  <a href="https://github.com/xeeshanqaswar/Poly-Vault/releases"><img src="https://img.shields.io/badge/version-0.4.3-1f6feb" alt="Version"></a>
+  <a href="https://github.com/xeeshanqaswar/Poly-Vault/releases"><img src="https://img.shields.io/badge/version-0.5.0-1f6feb" alt="Version"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-brightgreen" alt="License: MIT"></a>
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-793700" alt="Platforms">
   <a href="https://github.com/xeeshanqaswar/Poly-Vault/actions"><img src="https://img.shields.io/badge/CI-GitHub%20Actions-2b7489" alt="CI"></a>
-  <img src="https://img.shields.io/badge/tests-smoke%20%2B%20e2e-passing-brightgreen" alt="Tests">
+  <img src="https://img.shields.io/badge/tests-cargo%20test-passing-brightgreen" alt="Tests">
   <a href="https://github.com/xeeshanqaswar/Poly-Vault/issues"><img src="https://img.shields.io/badge/help-issues-yellow" alt="Issues"></a>
 </p>
 
@@ -73,9 +73,9 @@ original files are never modified.
 
 | Platform | Download | Install |
 | --- | --- | --- |
-| **Windows** | `PolyVault-Setup-0.4.3.exe` | Run the installer. |
-| **Linux** | `PolyVault-0.4.3-x86_64.AppImage` or `PolyVault-0.4.3-amd64.deb` | `chmod +x` and run it, or `sudo dpkg -i`. |
-| **macOS** | `PolyVault-0.4.3-arm64.dmg` (or `x64.dmg`) | Open the DMG and drag the app to Applications. |
+| **Windows** | `PolyVault-Setup-0.5.0.exe` | Run the NSIS installer. |
+| **Linux** | `PolyVault-0.5.0-x86_64.AppImage` or `PolyVault-0.5.0-amd64.deb` | `chmod +x` and run it, or `sudo dpkg -i`. |
+| **macOS** | `PolyVault-0.5.0-arm64.dmg` (or `x64.dmg`) | Open the DMG and drag the app to Applications. |
 
 Grab them from the [releases page](https://github.com/xeeshanqaswar/Poly-Vault/releases).
 macOS DMGs are produced by our build servers; Linux and Windows builds are
@@ -94,7 +94,7 @@ optional and takes about a minute.
 
 1. **Add the Poly Vault add-on to your project** — download it from the
    [releases page](https://github.com/xeeshanqaswar/Poly-Vault/releases):
-   `PolyVault-Unity-0.4.3.zip` (or `.tgz`). In Unity, open **Window → Package
+   `PolyVault-Unity-0.5.0.zip` (or `.tgz`). In Unity, open **Window → Package
    Manager → + → Add package from disk** and pick the `package.json` inside.
 2. Open **Window → Poly Vault** in Unity — that's it, nothing else to configure.
 3. From the desktop app, press **Import to Unity** on any asset. It is copied
@@ -171,13 +171,12 @@ or the asset's own folder, so an export can never overwrite the library.
 
 ## What's new
 
-- **Next** — coding agents (Claude Code, Codex, Cursor and other MCP clients)
-  can search the library and export assets into their project folder; the
-  toolbar **Agents** panel shows who is connected and what they exported.
-- **0.4** — new assets now describe and tag themselves from the Unity Asset
-  Store automatically, **Update** re-checks exactly what you have selected
-  (asset → folder → library → everything), and the interface got a full visual
-  refresh.
+- **0.5** — migrated the entire desktop runtime and cross-platform builds to
+  **Tauri 2 + Rust** (eliminating Electron and Node.js across Windows, Linux,
+  and macOS) alongside the UX/UI modernization (dark slate/graphite theme, 4:3
+  cards with semantic fallbacks, collapsible inspector, and combined status pill).
+- **0.4** — coding-agent MCP server (`POST /mcp`), toolbar **Agents** panel,
+  automatic store descriptions/tags, and scoped **Update**.
 - **0.3** — renamed from *Asset Vault* to *Poly Vault*. Existing libraries,
   tags and descriptions carried over automatically.
 
@@ -275,29 +274,28 @@ The bridge port/host can also be changed in `asset-vault-settings.json`
 
 ## Development
 
-Requirements: [Node.js](https://nodejs.org) 20+ (tested on 24 LTS).
+Requirements: [Rust](https://rustup.rs) (`1.77+`), `cargo install tauri-cli --version ^2`,
+and platform WebView system dependencies (WebView2 on Windows, WebKitGTK 4.1 on Linux,
+Xcode CLT on macOS).
 
 ```powershell
-npm install
-npm run smoke   # headless scanner + bridge test (no Electron window)
-npm run e2e     # boots the real app with a fixture library and checks the UI
-npm start       # run the app (dev)
-npm run icons   # regenerate icons / logo / bundled fonts (only after artwork changes)
+cargo test --manifest-path src-tauri/Cargo.toml   # run unit and HTTP/MCP integration tests
+cargo run --manifest-path src-tauri/Cargo.toml    # run the app (dev)
 ```
 
 ## Packaging for release
 
 ```powershell
-npm run pack          # unpacked dev build → dist/win-unpacked
-npm run dist          # Windows NSIS installer → dist/PolyVault-Setup-<ver>.exe
-npm run dist:linux    # Linux AppImage + .deb → dist/
-npm run dist:mac      # macOS DMG + zip → dist/  (requires a Mac)
+cd src-tauri
+cargo tauri build --bundles nsis                  # Windows NSIS installer
+cargo tauri build --bundles deb,appimage          # Linux AppImage + .deb (run on Linux)
+cargo tauri build --bundles dmg,app               # macOS DMG + .app (run on macOS)
 ```
 
 > **One-command cross-platform builds:** the bundled
 > [GitHub Actions workflow](.github/workflows/build.yml) builds Windows, Linux,
-> and macOS installers on every `v*` tag and uploads them as workflow
-> artifacts — push a tag, grab `dist/*` from the Actions tab.
+> macOS (`arm64` + `x64`), and Unity UPM packages on every `v*` tag and
+> manual dispatch.
 
 The Windows `exe` is unsigned by default (SmartScreen prompt);
 `docs/TECHNICAL.md#packaging--signing` covers code-signing and macOS

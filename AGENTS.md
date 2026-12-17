@@ -2,7 +2,7 @@
 
 Guardrails and runbooks for working in the **Poly Vault** repository.
 
-Project: Poly Vault · offline-first desktop asset manager (Electron) with a
+Project: Poly Vault · offline-first desktop asset manager (**Tauri 2 + Rust**) with a
 Unity 6 bridge plugin. Maintainer: **Zeeshan Qaswar**. Repo:
 <https://github.com/xeeshanqaswar/Poly-Vault>.
 
@@ -14,16 +14,16 @@ being asked twice** — follow the runbook in [Publishing a new version](#publis
 ## Environment (Windows)
 
 - OS is Windows; shell is **PowerShell 5.1**.
-- **Always refresh PATH** at the start of every command:
-  `$env:Path = [System.Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path","User")`
-- Use `npm.cmd` (PowerShell blocks `npm.ps1`). Spawn binaries directly:
-  `node_modules/electron/dist/electron.exe` (dev) and `dist\win-unpacked\Poly Vault.exe` (packaged).
-- The app binds **127.0.0.1:7100**. Before any app test, build, or e2e that touches the bridge,
+- **Always refresh PATH** at the start of every command (including Cargo & local tools):
+  `$env:Path = [System.Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path","User") + ";$env:USERPROFILE\.cargo\bin"`
+- Build and run purely with Rust / Tauri:
+  `cargo run --manifest-path src-tauri/Cargo.toml` (dev) and
+  `src-tauri\target\release\poly-vault.exe` (release).
+- The app binds **127.0.0.1:7100**. Before any app launch or integration test touching 7100,
   kill stale instances:
-  `taskkill /IM "Poly Vault.exe" /F 2>$null; taskkill /IM electron.exe /F 2>$null; Start-Sleep -Seconds 3`
-  (a stale instance sitting on 7100 makes smoke/e2e fail with `EADDRINUSE`).
+  `taskkill /IM "Poly Vault.exe" /F 2>$null; taskkill /IM poly-vault.exe /F 2>$null; Start-Sleep -Seconds 2`
 - Test/dev hooks: `ASSETVAULT_USER_DATA` (isolated data), `ASSETVAULT_BOOT_LIBRARY` (register a
-  library at boot), `ASSETVAULT_DEBUG` (renderer console to stdout).
+  library at boot), `ASSETVAULT_NO_ENRICH=1` (offline tests).
 - Working directory moved to **`E:\Poly Vault`** (2026-09-20). Never assume a different root.
 
 ### GitHub automation (no `gh` CLI is installed)
@@ -50,17 +50,17 @@ $h    = @{ Authorization = "token $tok"; Accept = 'application/vnd.github+json';
 
 | Path | Contents |
 | --- | --- |
-| `src/main/index.js` | Electron main: window, IPC, dialogs, user-data migration, `__diag` probe |
-| `src/main/library.js` | Scanner: asset/container detection, aggregation, kind bucketing |
-| `src/main/bridgeServer.js` | HTTP bridge `:7100`, job queue, guards, Unity routes, `unitySeenAt` |
-| `src/main/store.js` | JSON-backed persistence (no Electron deps) |
-| `src/preload.js` | Context-isolated `contextBridge` IPC surface |
-| `ui/` | Renderer SPA — `index.html`, `style.css`, `renderer.js` (no framework) |
+| `src-tauri/src/lib.rs` | Tauri builder, single-instance lock, window setup, bridge task |
+| `src-tauri/src/commands.rs` | Tauri IPC commands backing `window.assetVault` |
+| `src-tauri/src/library.rs` | Scanner: asset/container detection, aggregation, kind bucketing |
+| `src-tauri/src/bridge.rs` | Axum HTTP bridge `:7100`, job queue, guards, Unity routes, unit/HTTP tests |
+| `src-tauri/src/mcp.rs` | MCP Streamable HTTP endpoint (`POST /mcp`), guarded exports, agent sessions |
+| `src-tauri/src/state.rs` | JSON-backed stores (`asset-vault-*.json`), enrichment queue, job pruning |
+| `ui/` | Tauri WebView frontend — `index.html`, `style.css`, `renderer.js`, `tauri.js` (no frameworks) |
 | `unity-plugin/PolyVault/` | UPM Editor package `com.polyvault.bridge` (Unity 6000.0), UPM + `Editor/AssetVault*.cs` |
-| `tools/` | `gen-icon.js`/`gen-fonts.js` (`npm run icons`), `analyze-brand.js`, `png.js` |
-| `tests/smoke.js`, `tests/e2e.js` | Headless scanner/bridge test and full-app UI test |
 | `docs/SPECIFICATION.md` | Product spec — capabilities, API contracts, behaviours |
 | `docs/TECHNICAL.md` | Implementation guide — architecture, storage, packaging |
+| `docs/RUST-PORT.md` | Tauri 2 + Rust implementation reference |
 | `CHANGELOG.md`, `CONTRIBUTING.md`, `README.md` | Standard project docs |
 
 Detailed docs live in `docs/SPECIFICATION.md` and `docs/TECHNICAL.md`; read the relevant section
@@ -73,13 +73,13 @@ before making changes.
 - **No inline comments** unless a decision is genuinely non-obvious.
 - Renderer stays dependency-free; theming is `data-theme` + CSS custom properties; fonts are the
   bundled Montserrat woff2 files.
-- **Keep internal identifiers stable**: IPC channels `assetvault:*`, storage file names
+- **Keep internal identifiers stable**: Tauri command bridge `window.assetVault`, storage file names
   (`asset-vault-*.json`), ignore markers (`.assetvault-ignore`/`.nomedia`), C# `AssetVault.*`
   classes, internal temp prefixes.
 - Exactly **three** themes: `default`, `dark`, `light`. `localStorage av.theme` wins, else default.
-- Do **not** commit: `node_modules/`, `dist/`, `out/`, `.release/`, `build/icon.ico`, `build/icon.png`, `*.log`.
-- Tests are the gate: `node tests\smoke.js` and `node tests\e2e.js` must pass before any release.
-- **Always update graphify and builds after modifications**: Whenever code changes are made, run `graphify update .` and update the local builds (`npm.cmd run icons`, `npm.cmd run dist`, and Unity package artifacts in `.release/`) before completing the task.
+- Do **not** commit: `src-tauri/target/`, `.release/`, `graphify-out/`, `data/`, `*.log`.
+- Tests are the gate: `cargo test --manifest-path src-tauri/Cargo.toml` must pass before any release.
+- **Always update graphify and builds after modifications**: Whenever code changes are made, run `graphify update .` and update the local builds (`cargo tauri build --bundles nsis` inside `src-tauri/`, and Unity package artifacts in `.release/`) before completing the task.
 - Branch: `main` only. Global git identity is already configured.
 
 ---
@@ -89,9 +89,9 @@ before making changes.
 Executable runbook — do all of this in order without asking (confirming the version number is the
 only thing worth a question).
 
-1. **Bump the version** (e.g. `0.3.0 → 0.4.0`) in:
-   - `package.json` → `version`
-   - `package-lock.json` → top-level `version` **and** `packages[""].version`
+1. **Bump the version** (e.g. `0.4.3 → 0.5.0`) in:
+   - `src-tauri/Cargo.toml` → `version` (and refresh `src-tauri/Cargo.lock` via `cargo check`)
+   - `src-tauri/tauri.conf.json` → `version`
    - `unity-plugin/PolyVault/package.json` → `version` (keep in lockstep with the app)
 
 2. **Update `CHANGELOG.md`** — add a new `[x.y.z] — <date>` section (Keep a Changelog format)
@@ -100,82 +100,50 @@ only thing worth a question).
 3. **Update version references** in `README.md` (installer table, version badge) and any `docs/`
    mentions of the old version.
 
-4. **Regenerate assets**: `npm.cmd run icons`
+4. **Verify**: `cargo test --manifest-path src-tauri/Cargo.toml` (all unit and HTTP integration tests must pass).
 
-5. **Verify**: `node tests\smoke.js` then `node tests\e2e.js` (kill stale apps on 7100 first).
+5. **Build the Windows installer** locally (`src-tauri/`): `cargo tauri build --bundles nsis` → `src-tauri\target\release\bundle\nsis\Poly Vault_<ver>_x64-setup.exe`.
 
-6. **Build the Windows installer** locally: `npm.cmd run dist` → `dist\PolyVault-Setup-<ver>.exe` + `.blockmap`.
+6. **Build the Unity package artifacts** (staging in `.release/`, which is gitignored):
+   Stage `unity-plugin/PolyVault` under a `package/` directory for `.tgz` via `tar -czf` (for UPM compatibility) and archive `unity-plugin\PolyVault` into `.release\PolyVault-Unity-<ver>.zip`.
 
-7. **Build the Unity package artifacts** (staging in `.release/`, which is gitignored):
-   ```powershell
-   New-Item -ItemType Directory -Path .release -Force | Out-Null
-   npm.cmd pack ./unity-plugin/PolyVault --pack-destination .release
-   Copy-Item .release\com.polyvault.bridge-<ver>.tgz .release\PolyVault-Unity-<ver>.tgz
-   Compress-Archive -Path unity-plugin\PolyVault -DestinationPath .release\PolyVault-Unity-<ver>.zip -Force
-   ```
+7. **Commit** with a conventional message (e.g. `chore: release v<ver>`) and push `main`.
 
-8. **Commit** with a conventional message (e.g. `chore: release v<ver>`) and push `main`.
-
-9. **Tag and push** (triggers the CI installers workflow `v*`):
+8. **Tag and push** (triggers the CI installers workflow `v*`):
    ```powershell
    git tag -a v<ver> -m "Poly Vault <ver>"
    git push origin v<ver>
    ```
 
-10. **Wait for CI.** Poll
+9. **Wait for CI.** Poll
     `GET /repos/xeeshanqaswar/Poly-Vault/actions/runs?event=push&per_page=5` until the run for the
-    new tag reaches `conclusion: success` (all three OS jobs must succeed). If CI is broken, fix it
-    (check `npm ci` / icons / smoke / build steps via the run logs) and re-run by pushing a new tag —
-    or by dispatch: `POST /actions/workflows/build.yml/dispatches` with `{"ref":"main"}`.
-    The workflow passes `--publish never`; it only **uploads artifacts**, it must never publish.
+    new tag reaches `conclusion: success` (all jobs must succeed).
 
-11. **Create the GitHub release** for tag `v<ver>` via `POST /repos/xeeshanqaswar/Poly-Vault/releases`
+10. **Create the GitHub release** for tag `v<ver>` via `POST /repos/xeeshanqaswar/Poly-Vault/releases`
     (`tag_name`, `target_commitish: main`, `draft: false`, `prerelease: false`) with release notes:
     highlights, install notes (unsigned/SmartScreen, macOS gatekeeper, Linux perms), and a link to
     the docs.
 
-12. **Upload assets** to the release with `curl.exe` (see token pattern above):
-    - local: `dist\PolyVault-Setup-<ver>.exe`, `dist\PolyVault-Setup-<ver>.exe.blockmap`,
-      `.release\PolyVault-Unity-<ver>.tgz`, `.release\PolyVault-Unity-<ver>.zip`
-    - from CI artifacts (download via artifacts API, expand, then upload):
-      `PolyVault-<ver>-x86_64.AppImage`, `PolyVault-<ver>-amd64.deb`,
-      `PolyVault-<ver>-x64.dmg`, `PolyVault-<ver>-arm64.dmg`,
-      `PolyVault-<ver>-x64.zip`, `PolyVault-<ver>-arm64.zip`
+11. **Upload assets** to the release with `curl.exe` (see token pattern above):
+    - Windows NSIS installer (`PolyVault-Setup-<ver>.exe` / `Poly Vault_<ver>_x64-setup.exe`)
+    - Unity UPM packages (`.release\PolyVault-Unity-<ver>.tgz`, `.release\PolyVault-Unity-<ver>.zip`)
+    - Linux `.AppImage` + `.deb` and macOS `x64` / `arm64` `.dmg` + `.zip` downloaded from CI artifacts.
 
-13. **Verify** the release lists every asset (`GET /releases/tags/v<ver>` → `assets[]`), then report
+12. **Verify** the release lists every asset (`GET /releases/tags/v<ver>` → `assets[]`), then report
     the release URL.
 
-**Version-sensitive files to double-check after bumping:** `package.json`, `package-lock.json`,
-`unity-plugin/PolyVault/package.json`, `README.md`, `docs/SPECIFICATION.md`,
-`docs/TECHNICAL.md`, `CHANGELOG.md`.
+**Version-sensitive files to double-check after bumping:** `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`,
+`src-tauri/tauri.conf.json`, `unity-plugin/PolyVault/package.json`, `README.md`,
+`docs/SPECIFICATION.md`, `docs/TECHNICAL.md`, `CHANGELOG.md`.
 
 ---
 
-## Windows packaging notes
+## Cross-platform Tauri packaging notes
 
-- Icons come from `branding/` via `npm run icons` (`build/icon.ico|png|icns`, `ui/assets/*`).
-- Packaging scripts clean `dist/` first (`tools/clean-dist.js`), so old installers,
-  blockmaps and `dist/win-unpacked` never survive a new build.
-- Linux `deb` artifact is `PolyVault-<ver>-amd64.deb` (Debian amd64 naming), AppImage is
-  `PolyVault-<ver>-x86_64.AppImage`.
-- Electron-builder **must not publish** — builds pass `--publish never`; releases are assembled
-  via the GitHub API (assets uploaded with curl; PowerShell `Invoke-RestMethod` gets HTTP 400).
-- AppImage cannot be built on Windows (`mksquashfs` missing) — always use CI for Linux/macOS.
-
-## macOS signing & notarization (Gatekeeper)
-
-Unsigned builds trigger: *"Apple cannot verify… / developer cannot be verified"* and *"not
-supported on future macOS"* warnings. Fix = Developer ID signing + notarization.
-
-- `electron-builder.yml`: `hardenedRuntime: true`, `gatekeeperAssess: false`, entitlements
-  `build/entitlements.mac.plist`, `notarize` default off. No `identity: null` — auto-discovery
-  signs with an installed Developer ID cert, else ad-hoc.
-- CI (`build.yml` macOS job) reads these **repo secrets** and enables `mac.notarize`
-  automatically when `APPLE_ID` + `APPLE_APP_SPECIFIC_PASSWORD` are set:
-  `MAC_CSC_LINK` (base64 of Developer ID cert p12), `MAC_CSC_KEY_PASSWORD`,
-  `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, `APPLE_TEAM_ID`.
-- Requires Apple Developer Program membership. Without credentials CI still builds (ad-hoc);
-  document workarounds: right-click → Open, or `xattr -dr com.apple.quarantine <App>`.
+- Icons live in `src-tauri/icons/` (regenerated with `cargo tauri icon branding/icon.png` if artwork changes).
+- Bundle identifier is `com.polyvault.desktop` (`src-tauri/tauri.conf.json`).
+- AppImage / `.deb` and macOS `.dmg` builds are built on CI (`ubuntu-latest` and `macos-latest`).
+- macOS CI reads `MAC_CSC_LINK`, `MAC_CSC_KEY_PASSWORD`, `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, `APPLE_TEAM_ID` if configured; otherwise builds unsigned DMGs (users right-click → Open or clear quarantine).
 
 ## graphify
 
@@ -194,7 +162,7 @@ Rules:
 
 - **Every code modification must refresh graphify and builds in the same session**:
   - **Graph**: run `graphify update .` (or `graphify update . --force` if a refactor deleted code) right after the last edit of a task.
-  - **Builds**: run `npm.cmd run icons`, build the Windows installer (`npm.cmd run dist`), and package the Unity package artifacts into `.release/`.
+  - **Builds**: run `cargo tauri build --bundles nsis` (inside `src-tauri/`), and update Unity package artifacts in `.release/`.
   - A task is not done while either the graph or the builds are stale.
 - Refresh the graph with `--force` when a refactor deletes code (`graphify update . --force`), otherwise
   the rebuild is skipped as a possible regression.
