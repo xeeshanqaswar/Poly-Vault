@@ -3,6 +3,9 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { createAgentCatalog } = require('./agentCatalog');
+const { KINDS, ART_STYLES } = require('./catalog');
+const { TYPES: FILE_TYPE_ENUM } = require('./contentIndex');
 
 // Local MCP endpoint for coding agents (Claude Code, Codex, Cursor, ...).
 // Agents connect to POST /mcp on the same loopback bridge the Unity plugin
@@ -195,11 +198,10 @@ function clampLimit(value, fallback = DEFAULT_LIMIT) {
   return Math.min(Math.floor(n), MAX_LIMIT);
 }
 
+// Compact JSON text only: agents pay for every byte, and repeating the
+// payload as structuredContent would double it.
 function toolResult(payload) {
-  return {
-    content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }],
-    structuredContent: payload,
-  };
+  return { content: [{ type: 'text', text: JSON.stringify(payload) }] };
 }
 
 function rpcResult(id, result) {
@@ -210,47 +212,171 @@ function rpcError(id, code, message) {
   return { jsonrpc: '2.0', id: id === undefined ? null : id, error: { code, message } };
 }
 
+const FILTER_PROPS = {
+  libraryId: { type: 'string' },
+  category: { type: 'string', description: 'Category path prefix, e.g. "3D/Vehicles" or "Audio".' },
+  kind: { type: 'string', enum: KINDS },
+  tags: { type: 'array', items: { type: 'string' }, description: 'All must match.' },
+  style: { type: 'string', enum: ART_STYLES },
+  pipeline: { type: 'string', enum: ['URP', 'HDRP', 'Built-in'] },
+  unityVersion: { type: 'string', description: 'Version prefix, e.g. "2022" or "6000".' },
+  archive: { type: 'string', enum: ['unitypackage', 'zip', 'rar', '7z', 'folder'] },
+  mobileReady: { type: 'boolean' },
+  hasDescription: { type: 'boolean' },
+  favorite: { type: 'boolean' },
+  minSizeMB: { type: 'number' },
+  maxSizeMB: { type: 'number' },
+  nameContains: { type: 'string' },
+  level: { type: 'string', enum: ['pack', 'subpack', 'subasset', 'any'], description: 'Default "pack" (list) or all levels (search).' },
+  parentPackId: { type: 'string', description: 'Only the sub-packs/sub-assets of this pack.' },
+};
+
+const FIELDS_PROP = {
+  type: 'array',
+  items: { type: 'string', enum: ['description', 'attrs', 'counts', 'publisher', 'storeUrl', 'mobileReady', 'folder', 'level', 'children', 'favorite', 'libraryId', 'fullId'] },
+  description: 'Extra fields beyond the compact default (id, name, categoryPath, kind, tags, style, pipeline, unityVersions, sizeMB, archive, summary, previewPath).',
+};
+const PAGE_PROPS = {
+  cursor: { type: 'string', description: 'nextCursor from the previous page.' },
+};
+const FILE_TYPES = { type: 'array', items: { type: 'string', enum: FILE_TYPE_ENUM } };
+
+const SERVER_INSTRUCTIONS = [
+  'Poly Vault indexes local game-asset libraries (Unity packages, archives, loose folders).',
+  'Start with poly_vault_library_overview (or read the polyvault://library/<id>/catalog.md resource) to see every pack by category in one call.',
+  'Filter with poly_vault_list_assets; rank with poly_vault_search_assets (any word may match, synonyms and typos handled).',
+  'Use poly_vault_search_contents for anything inside packs (scripts, prefabs, presets, materials, sounds) - archives are already indexed, never unpack them yourself.',
+  'For several needs at once use poly_vault_find_for_needs.',
+  'Call poly_vault_get_pack_manifest before recommending a pack, then poly_vault_export_asset to copy it into a project.',
+  'Ids are short strings like "k3x9q2"; every tool accepts them. Results are compact and paged: pass nextCursor to continue.',
+].join(' ');
+
 const TOOLS = [
   {
+    name: 'poly_vault_library_overview',
+    description: 'Whole-library overview in one call: counts, facet counts (kind, style, pipeline, archive, tags) and every pack as "id name" grouped by category. Start here.',
+    inputSchema: { type: 'object', properties: { libraryId: { type: 'string' } }, additionalProperties: false },
+  },
+  {
     name: 'poly_vault_list_libraries',
-    description:
-      'List the asset libraries registered in Poly Vault, with asset counts and filesystem roots.',
+    description: 'List the asset libraries registered in Poly Vault, with pack counts and filesystem roots.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   },
   {
-    name: 'poly_vault_search_assets',
-    description:
-      'Search indexed assets by free text (name, category, tags, description). Returns compact asset summaries.',
+    name: 'poly_vault_list_assets',
+    description: 'List packs matching exact filters, paged (cursor). Default level "pack"; use level/parentPackId for sub-packs and sub-assets.',
     inputSchema: {
       type: 'object',
       properties: {
-        query: { type: 'string', description: 'Free-text query. Omit to list assets.' },
-        libraryId: { type: 'string' },
-        kind: { type: 'string', description: 'mesh, texture, audio, unitypackage, ...' },
-        tag: { type: 'string' },
-        limit: { type: 'integer', minimum: 1, maximum: 50 },
+        ...FILTER_PROPS,
+        sort: { type: 'string', enum: ['category', 'name', 'size'] },
+        fields: FIELDS_PROP,
+        limit: { type: 'integer', minimum: 1, maximum: 200 },
+        ...PAGE_PROPS,
       },
       additionalProperties: false,
     },
   },
   {
-    name: 'poly_vault_get_asset',
-    description:
-      'Get one asset by assetId or exact name: description, tags, importable files and preview path.',
+    name: 'poly_vault_search_assets',
+    description: 'Ranked pack search (BM25; name > category > tags > contents > description). Any query word may match; plurals, synonyms (car/vehicle/truck, snow/winter/ice, sfx/sound, camper/caravan/trailer, ...) and typos are handled. mode "broad" adds looser related words. Accepts the list_assets filters. Paged.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string' },
+        mode: { type: 'string', enum: ['keyword', 'broad', 'semantic'], description: '"semantic" is an alias of "broad" (lexical expansion, no embeddings).' },
+        ...FILTER_PROPS,
+        fields: FIELDS_PROP,
+        limit: { type: 'integer', minimum: 1, maximum: 200 },
+        ...PAGE_PROPS,
+      },
+      required: ['query'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'poly_vault_search_contents',
+    description: 'Search the indexed file paths INSIDE packs (.unitypackage, .zip, .rar and folders) - scripts, prefabs, presets, materials, sounds. Results grouped by pack with matching files. Example: "trailer hitch" finds TrailerHitchModule.cs.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string' },
+        fileTypes: { ...FILE_TYPES, description: 'Only these file types.' },
+        packIds: { type: 'array', items: { type: 'string' }, description: 'Only inside these packs.' },
+        libraryId: { type: 'string' },
+        category: { type: 'string' },
+        kind: { type: 'string', enum: KINDS },
+        mode: { type: 'string', enum: ['keyword', 'broad', 'semantic'] },
+        filesPerPack: { type: 'integer', minimum: 1, maximum: 50 },
+        limit: { type: 'integer', minimum: 1, maximum: 100, description: 'Packs per page (default 15).' },
+        ...PAGE_PROPS,
+      },
+      required: ['query'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'poly_vault_get_pack_manifest',
+    description: 'What is inside one pack: file counts by type, render pipeline (with evidence), Unity version, publisher, demo scenes, largest files, and a paged file list (filter by fileTypes/pathContains).',
     inputSchema: {
       type: 'object',
       properties: {
         assetId: { type: 'string' },
-        name: { type: 'string' },
-        libraryId: { type: 'string' },
+        fileTypes: FILE_TYPES,
+        pathContains: { type: 'string' },
+        limit: { type: 'integer', minimum: 1, maximum: 500 },
+        ...PAGE_PROPS,
       },
+      required: ['assetId'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'poly_vault_get_assets',
+    description: 'Details for up to 100 ids in one call. Default extra fields: level, attrs (each with source store|manifest|inferred), counts, publisher, storeUrl, folder, children, favorite. Add "description" to fields for the store text.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        ids: { type: 'array', items: { type: 'string' }, maxItems: 100 },
+        fields: FIELDS_PROP,
+        fullDescription: { type: 'boolean' },
+      },
+      required: ['ids'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'poly_vault_get_asset',
+    description: 'One asset by id or exact name (same output as poly_vault_get_assets).',
+    inputSchema: {
+      type: 'object',
+      properties: { assetId: { type: 'string' }, name: { type: 'string' }, fields: FIELDS_PROP },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'poly_vault_find_for_needs',
+    description: 'Shortlist packs for several needs at once, e.g. ["camper trailer", "snowy trees", "blizzard wind sound"]. Each need gets ranked packs with a reason and matching files inside them.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        needs: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 60 },
+        perNeed: { type: 'integer', minimum: 1, maximum: 10 },
+        filesPerPack: { type: 'integer', minimum: 0, maximum: 10 },
+        libraryId: { type: 'string' },
+        category: { type: 'string' },
+        kind: { type: 'string', enum: KINDS },
+        mode: { type: 'string', enum: ['keyword', 'broad', 'semantic'] },
+        ...PAGE_PROPS,
+      },
+      required: ['needs'],
       additionalProperties: false,
     },
   },
   {
     name: 'poly_vault_export_asset',
     description:
-      'Copy an asset into a project folder on disk. Importable files are copied; assets without importables copy their folder contents. Refuses destinations inside a Poly Vault library or a system folder.',
+      'Copy a pack or sub-asset into a project folder on disk. Importable files are copied; folders without importables copy their contents. Refuses destinations inside a Poly Vault library or a system folder.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -293,9 +419,20 @@ const TOOLS = [
  * @param {() => string} deps.getVersion
  * @param {string} deps.mcpUrl
  * @param {{getAll:()=>Array, add:(record:object)=>void}} deps.exports
+ * @param {() => object} [deps.getMeta]       absPath -> store record
+ * @param {() => object} [deps.getTags]       absPath -> tags
+ * @param {() => object} [deps.getFavorites]  absPath -> true
+ * @param {() => object|null} [deps.getContentIndex]
  */
-function createAgentHub({ scanAll, getLibraries, getVersion, mcpUrl, exports }) {
+function createAgentHub({ scanAll, getLibraries, getVersion, mcpUrl, exports, getMeta, getTags, getFavorites, getContentIndex }) {
   const sessions = new Map();
+  const agentCatalog = createAgentCatalog({
+    scanAll,
+    getMeta: getMeta || (() => ({})),
+    getTags: getTags || (() => ({})),
+    getFavorites: getFavorites || (() => ({})),
+    getContentIndex: getContentIndex || (() => null),
+  });
   let exportsCache = [];
 
   const now = () => Date.now();
@@ -343,9 +480,33 @@ function createAgentHub({ scanAll, getLibraries, getVersion, mcpUrl, exports }) 
     if (exportsCache.length > MAX_EXPORTS) exportsCache = exportsCache.slice(-MAX_EXPORTS);
   }
 
+  // Catalog ids (packs, sub-packs, sub-assets) or scanner ids / names.
+  function resolveForExport(libraries, args) {
+    if (args.assetId) {
+      let node = null;
+      try { node = agentCatalog.resolve(args.assetId); } catch (_) { node = null; }
+      if (node) {
+        const library = libraries.find((l) => l.id === node.libraryId) || null;
+        const asset = node.asset || {
+          id: node.fullId,
+          name: node.name,
+          folder: node.folder,
+          libraryId: node.libraryId,
+          libraryName: library ? library.name : '',
+          importables: [],
+          kinds: [],
+          tags: node.tags || [],
+          kind: 'folder',
+        };
+        return { asset, library };
+      }
+    }
+    return resolveAsset(libraries, args);
+  }
+
   function exportAsset(args, session) {
     const libraries = scanAll();
-    const { asset, library } = resolveAsset(libraries, args);
+    const { asset, library } = resolveForExport(libraries, args);
     const destination = assertDestination(args.destination, getLibraries());
     const subfolder = sanitizeSubfolder(args.subfolder);
     const root = path.join(destination, subfolder);
@@ -427,60 +588,50 @@ function createAgentHub({ scanAll, getLibraries, getVersion, mcpUrl, exports }) 
   }
 
   async function callTool(name, args, session) {
-    const libraries = scanAll();
     switch (name) {
-      case 'poly_vault_list_libraries':
+      case 'poly_vault_list_libraries': {
+        const c = agentCatalog.build();
         return {
-          libraries: libraries.map((lib) => ({
-            libraryId: lib.id,
-            name: lib.name,
-            path: lib.path,
-            assetCount: (lib.assets || []).length,
-            fileCount: lib.fileCount,
-          })),
+          libraries: c.libs.map((lib) => {
+            const nodes = c.nodes.filter((n) => n.libraryId === lib.id);
+            return {
+              libraryId: lib.id,
+              name: lib.name,
+              path: lib.path,
+              packCount: nodes.filter((n) => n.level === 'pack').length,
+              subpackCount: nodes.filter((n) => n.level === 'subpack').length,
+              fileCount: lib.fileCount,
+            };
+          }),
         };
-
-      case 'poly_vault_search_assets': {
-        const limit = clampLimit(args.limit);
-        const kind = args.kind ? String(args.kind).toLowerCase() : null;
-        const tag = args.tag ? String(args.tag).toLowerCase() : null;
-        const libraryId = args.libraryId ? String(args.libraryId) : null;
-        const hits = [];
-        for (const { asset, library } of flattenAssets(libraries)) {
-          if (libraryId && library.id !== libraryId) continue;
-          if (kind && asset.kind !== kind && !(asset.kinds || []).includes(kind)) continue;
-          if (tag && !(asset.tags || []).includes(tag)) continue;
-          if (!matchesQuery(asset, args.query)) continue;
-          hits.push(assetSummary(asset, library));
-        }
-        return { total: hits.length, returned: hits.slice(0, limit), query: args.query || '' };
       }
-
+      case 'poly_vault_library_overview':
+        return agentCatalog.overview(args);
+      case 'poly_vault_list_assets':
+        return agentCatalog.listAssets(args);
+      case 'poly_vault_search_assets':
+        return agentCatalog.searchAssets(args);
+      case 'poly_vault_search_contents':
+        return agentCatalog.searchContents(args);
+      case 'poly_vault_get_pack_manifest':
+        return agentCatalog.getPackManifest(args);
+      case 'poly_vault_get_assets':
+        return agentCatalog.getAssets(args);
       case 'poly_vault_get_asset': {
-        const { asset, library } = resolveAsset(libraries, args);
-        return {
-          ...assetSummary(asset, library),
-          category: asset.category,
-          created: asset.created,
-          updated: asset.updated,
-          preview: asset.preview || null,
-          importables: (asset.importables || []).map((item) => ({
-            name: item.name,
-            rel: item.rel,
-            kind: item.kind,
-            path: item.path,
-          })),
-        };
+        const id = args.assetId || (args.name ? agentCatalog.resolve(args.name).id : null);
+        if (!id) throw new AgentError('provide assetId or name');
+        const res = agentCatalog.getAssets({ ids: [id], fields: args.fields });
+        if (!res.items.length) throw new AgentError(`unknown asset: ${id}`, 'not_found');
+        return res.items[0];
       }
-
+      case 'poly_vault_find_for_needs':
+        return agentCatalog.findForNeeds(args);
       case 'poly_vault_export_asset':
         return exportAsset(args, session);
-
       case 'poly_vault_list_exports': {
         const limit = clampLimit(args.limit);
         return { exports: exportsCache.slice(-limit).reverse() };
       }
-
       default:
         throw new AgentError(`unknown tool: ${name}`, 'method_not_found');
     }
@@ -505,10 +656,9 @@ function createAgentHub({ scanAll, getLibraries, getVersion, mcpUrl, exports }) 
         sessionId: session.id,
         payload: rpcResult(id, {
           protocolVersion: PROTOCOL_VERSION,
-          capabilities: { tools: { listChanged: false } },
+          capabilities: { tools: { listChanged: false }, resources: { listChanged: false } },
           serverInfo: { name: 'poly-vault', version: getVersion() },
-          instructions:
-            'Poly Vault indexes local 3D/2D asset libraries. Search, inspect, then export assets into the project folder you are working in.',
+          instructions: SERVER_INSTRUCTIONS,
         }),
       };
     }
@@ -551,7 +701,25 @@ function createAgentHub({ scanAll, getLibraries, getVersion, mcpUrl, exports }) 
     }
 
     if (message.method === 'resources/list') {
-      return { payload: rpcResult(id, { resources: [] }), sessionId };
+      touch(sessionId);
+      try {
+        return { payload: rpcResult(id, { resources: agentCatalog.resources() }), sessionId };
+      } catch (err) {
+        return { payload: rpcError(id, -32603, String((err && err.message) || err)), sessionId };
+      }
+    }
+
+    if (message.method === 'resources/templates/list') {
+      return { payload: rpcResult(id, { resourceTemplates: [] }), sessionId };
+    }
+
+    if (message.method === 'resources/read') {
+      touch(sessionId, null, 'resources/read');
+      try {
+        return { payload: rpcResult(id, { contents: [agentCatalog.readResource(params.uri)] }), sessionId };
+      } catch (err) {
+        return { payload: rpcError(id, -32002, String((err && err.message) || err)), sessionId };
+      }
     }
 
     if (message.method === 'prompts/list') {
@@ -591,7 +759,7 @@ function createAgentHub({ scanAll, getLibraries, getVersion, mcpUrl, exports }) 
     };
   }
 
-  return { handleRpc, closeSession, snapshot, recordExport };
+  return { handleRpc, closeSession, snapshot, recordExport, catalog: agentCatalog };
 }
 
 module.exports = {
@@ -599,6 +767,7 @@ module.exports = {
   AgentError,
   TOOLS,
   PROTOCOL_VERSION,
+  SERVER_INSTRUCTIONS,
   MAX_EXPORTS,
   AGENT_TTL_MS,
   isWithin,

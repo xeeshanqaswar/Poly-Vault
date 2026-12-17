@@ -143,11 +143,28 @@ Any other client that speaks Streamable HTTP works the same way: point it at
 
 | Tool | What it does |
 | --- | --- |
-| `poly_vault_list_libraries` | Lists libraries, paths and asset counts. |
-| `poly_vault_search_assets` | Free-text search with `libraryId`, `kind`, `tag` filters. |
-| `poly_vault_get_asset` | Full detail for one asset: description, tags, importable files, preview. |
-| `poly_vault_export_asset` | Copies an asset into `destination[/subfolder][/<asset>]`. |
+| `poly_vault_library_overview` | One call for the whole library: counts, facets (kind, style, pipeline, archive, tags) and every pack as `id name`, grouped by category. |
+| `poly_vault_list_libraries` | Lists libraries, paths, pack and sub-pack counts. |
+| `poly_vault_list_assets` | Exact filters (category, kind, tags, style, pipeline, Unity version, archive, size, level, …), paged with `cursor`, up to 200 per page. |
+| `poly_vault_search_assets` | Ranked search (BM25: name > category > tags > contents > description). Any word may match; plurals, synonyms and typos are handled. |
+| `poly_vault_search_contents` | Searches the files **inside** packs (.unitypackage, .zip, .rar, folders) and groups hits by pack, e.g. `trailer hitch` → `TrailerHitchModule.cs`. |
+| `poly_vault_get_pack_manifest` | What one pack contains: counts by file type, render pipeline with evidence, Unity version, publisher, demo scenes, largest files and a paged file list. |
+| `poly_vault_get_assets` / `poly_vault_get_asset` | Details for up to 100 ids; every derived attribute carries its source (`store`, `manifest` or `inferred`). |
+| `poly_vault_find_for_needs` | Shortlists packs for a list of needs, with a reason and matching files for each. |
+| `poly_vault_export_asset` | Copies a pack or sub-asset into `destination[/subfolder][/<asset>]`. |
 | `poly_vault_list_exports` | Recent exports recorded by Poly Vault. |
+
+Results are compact by default (pass `fields` for long text) and anything over
+about 25 KB is paged. Each library is also published as MCP resources —
+`polyvault://library/<id>/catalog.csv`, `catalog.jsonl` and `catalog.md` —
+generated from the live index on every read.
+
+Packs are indexed in the background: Poly Vault lists every file inside each
+archive without unpacking it, caches the result per pack, and re-reads a pack
+only when one of its files changes. Collection bundles (for example the Sonniss
+GDC bundles) are one pack with sub-packs, and demo folders inside a pack are
+sub-assets of it. Descriptions, tags and favorites are stored relative to the
+library root, so they survive moving the library folder.
 
 The agent must pass an **absolute** `destination` — the project folder it is
 working in. Exports copy the asset's importable files (or its whole folder when
@@ -175,7 +192,7 @@ or the asset's own folder, so an export can never overwrite the library.
   can search the library and export assets into their project folder; the
   toolbar **Agents** panel shows who is connected and what they exported.
 - **0.4** — new assets now describe and tag themselves from the Unity Asset
-  Store automatically, **Update** re-checks exactly what you have selected
+  Store automatically, **Rescan** re-checks exactly what you have selected
   (asset → folder → library → everything), and the interface got a full visual
   refresh.
 - **0.3** — renamed from *Asset Vault* to *Poly Vault*. Existing libraries,
@@ -198,7 +215,7 @@ or the asset's own folder, so an export can never overwrite the library.
    `Assets/PolyVaultImports/<Library>/<Category>/<Asset>/…`, always as a
    **copy** — your library is never modified.
 5. New assets are looked up in the Unity Asset Store in the background, so their
-   description and derived tags fill in on their own. **Update** re-scans and
+   description and derived tags fill in on their own. **Rescan** re-scans and
    re-checks just what you have selected.
 
 Card selection is flicker-free (only the highlight and details update),

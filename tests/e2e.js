@@ -175,7 +175,7 @@ async function waitForDiag(action, filter, what, ms = 15000) {
 
   // Click the 3d container -> folder detail should show aggregated info + tags.
   // Force an update first so the renderer picks up the tags added above.
-  await waitForDiag('update', (j) => j.libs >= 1 && j.updateBtn === 'Update', 'renderer to re-scan libraries');
+  await waitForDiag('update', (j) => j.libs >= 1 && j.updateBtn === 'Rescan', 'renderer to re-scan libraries');
   const containerDiag = await waitForDiag(
     'selectRel:3d',
     (j) => j.detail === '3d' && j.view === 'container' && j.metaRows >= 5 && j.contTagChips === 2,

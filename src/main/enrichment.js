@@ -149,7 +149,9 @@ function mergeMetaEntry(prev, entry, fetchedAt) {
     description:
       typeof e.description === 'string' && e.description ? e.description : p.description || '',
     name: e.name || p.name || '',
-    url: e.url || p.url || '',
+    // A link the user entered by hand is never replaced by a lookup result.
+    url: p.urlManual ? p.url : e.url || p.url || '',
+    ...(p.urlManual ? { urlManual: true } : {}),
     found: e.found === undefined ? !!p.found : !!e.found,
     fetchedAt: e.fetchedAt || p.fetchedAt || fetchedAt || new Date().toISOString(),
   };

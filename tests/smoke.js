@@ -151,6 +151,13 @@ assert.deepStrictEqual(pruned.map((j) => j.id), ['2', '3', '4', '5'], 'retains n
   assert.ok(metaDB['E:\\Lib\\Chair'].description.includes('low poly'), 'fetched description persisted');
   assert.deepStrictEqual(tagDB['E:\\Lib\\Chair'], ['furniture', 'low-poly'], 'tags derived from description + category');
   assert.strictEqual(metaDB['E:\\Lib\\Ghost'].found, false, 'failed lookup recorded as not-found');
+
+  // A hand-entered link survives a later lookup; a found link is kept otherwise.
+  const manual = mergeMetaEntry({ url: 'https://example.com/mine', urlManual: true }, { url: 'https://assetstore.unity.com/x', found: true });
+  assert.strictEqual(manual.url, 'https://example.com/mine', 'manual link not overwritten');
+  assert.strictEqual(manual.urlManual, true);
+  const auto = mergeMetaEntry({ url: 'https://assetstore.unity.com/old' }, { url: 'https://assetstore.unity.com/new', found: true });
+  assert.strictEqual(auto.url, 'https://assetstore.unity.com/new', 'found link refreshed');
   assert.strictEqual(tagDB['E:\\Lib\\Ghost'], undefined, 'no tags invented when the lookup fails');
   assert.strictEqual(eng.request(freshItems), 0, 'already-enriched assets are never re-fetched');
 
@@ -164,6 +171,7 @@ assert.deepStrictEqual(pruned.map((j) => j.id), ['2', '3', '4', '5'], 'retains n
   const metaStore = new JsonStore(path.join(ROOT, 'meta.json'), { meta: {} });
   const tagMap = () => tagsStore.get('tags') || {};
   const metaMap = () => metaStore.get('meta') || {};
+  const favDB = {};
 
   const store = {
     name: 'Poly Vault',
@@ -202,15 +210,33 @@ assert.deepStrictEqual(pruned.map((j) => j.id), ['2', '3', '4', '5'], 'retains n
         return entries.length;
       },
     },
+    favorites: {
+      getAll: () => favDB,
+      set: (p, favorite) => {
+        if (favorite) favDB[path.resolve(p)] = true;
+        else delete favDB[path.resolve(p)];
+        return !!favDB[path.resolve(p)];
+      },
+    },
     meta: {
       getAll: metaMap,
       set: (p, description) => {
         const all = metaMap();
         const key = path.resolve(p);
-        if (!description) delete all[key];
-        else all[key] = { description };
+        if (!description && !(all[key] && all[key].url)) delete all[key];
+        else all[key] = { ...(all[key] || {}), description: description || '' };
         metaStore.set('meta', all);
         return all[key] ? all[key].description : '';
+      },
+      setUrl: (p, url) => {
+        const all = metaMap();
+        const key = path.resolve(p);
+        const next = { ...(all[key] || {}) };
+        if (url) Object.assign(next, { url, urlManual: true });
+        else { delete next.url; delete next.urlManual; }
+        all[key] = next;
+        metaStore.set('meta', all);
+        return next.url || '';
       },
     },
     update: {
@@ -311,6 +337,41 @@ assert.deepStrictEqual(pruned.map((j) => j.id), ['2', '3', '4', '5'], 'retains n
 
   const metaAfter = await (await fetch(`${base}/api/meta`)).json();
   assert.strictEqual(metaAfter.meta[path.resolve(chairLive.folder)].description, 'A wooden chair with thin legs');
+
+  // Favorites round-trip
+  const putFav = (body) => fetch(`${base}/api/favorites`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const favList = async () => (await (await fetch(`${base}/api/favorites`)).json()).favorites;
+  const favOn = await (await putFav({ path: chairLive.folder, favorite: true })).json();
+  assert.strictEqual(favOn.favorite, true);
+  assert.strictEqual((await favList())[path.resolve(chairLive.folder)], true, 'favorite stored');
+  const favOutside = await putFav({ path: path.join(ROOT, 'outside.png'), favorite: true });
+  assert.strictEqual(favOutside.status, 403, 'favorite outside library rejected');
+  await putFav({ path: chairLive.folder, favorite: false });
+  assert.deepStrictEqual(await favList(), {}, 'favorite removed');
+
+  // Source link: a url-only PUT stores the link and keeps the description
+  const putUrl = (body) => fetch(`${base}/api/meta`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path: chairLive.folder, ...body }),
+  });
+  const linkRes = await putUrl({ url: 'https://example.com/chair' });
+  const linkJson = await linkRes.json();
+  assert.strictEqual(linkRes.status, 200);
+  assert.strictEqual(linkJson.url, 'https://example.com/chair');
+  assert.strictEqual(linkJson.description, 'A wooden chair with thin legs', 'url-only PUT keeps description');
+  const badLink = await putUrl({ url: 'javascript:alert(1)' });
+  assert.strictEqual(badLink.status, 400, 'non-http link rejected');
+  const linkMeta = (await (await fetch(`${base}/api/meta`)).json()).meta[path.resolve(chairLive.folder)];
+  assert.strictEqual(linkMeta.url, 'https://example.com/chair');
+  assert.strictEqual(linkMeta.urlManual, true);
+  const clearLink = await (await putUrl({ url: '' })).json();
+  assert.strictEqual(clearLink.url, '', 'empty url clears the link');
+  assert.strictEqual(clearLink.description, 'A wooden chair with thin legs');
 
   const rescanned = await (await fetch(`${base}/api/library`)).json();
   const chairTagged = rescanned.libraries[0].assets.find((a) => a.name === 'Chair');
@@ -509,8 +570,8 @@ assert.deepStrictEqual(pruned.map((j) => j.id), ['2', '3', '4', '5'], 'retains n
   };
 
   const search = await callTool(3, 'poly_vault_search_assets', { query: 'chair' });
-  assert.strictEqual(search.payload.total, 1);
-  assert.strictEqual(search.payload.returned[0].name, 'Chair');
+  assert.ok(search.payload.total >= 1, 'search finds the chair');
+  assert.strictEqual(search.payload.items[0].name, 'Chair');
 
   const exportDir = fs.mkdtempSync(path.join(os.tmpdir(), 'assetvault-export-'));
   const exported = await callTool(4, 'poly_vault_export_asset', { name: 'Chair', destination: exportDir });
@@ -668,6 +729,95 @@ assert.deepStrictEqual(pruned.map((j) => j.id), ['2', '3', '4', '5'], 'retains n
   assert.strictEqual(wMeta[packFolder].description, 'Hand-written notes about this pack', 'missed lookups never wipe a manual description');
 
   console.log('enrichment ok: auto-fetch on scan, derived tags, force-retry on update, manual edits kept');
+
+  // ---- path rebasing: records follow a library whose root moves ----
+  {
+    const { createPathMap, mergeMetaValues } = require('../src/main/pathKeys');
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), 'assetvault-rebase-'));
+    const oldRoot = path.join(base, 'old', 'Lib');
+    fs.mkdirSync(path.join(oldRoot, 'Cat', 'Pack A'), { recursive: true });
+    fs.writeFileSync(path.join(oldRoot, 'Cat', 'Pack A', 'a.fbx'), 'x');
+    const libsRef = { list: [{ id: 'libA', name: 'Lib', path: oldRoot }] };
+    const metaStore = new JsonStore(path.join(base, 'meta.json'), { meta: {} });
+    // Legacy absolute keys, plus a stale duplicate from an even older root.
+    metaStore.set('meta', {
+      [path.join(oldRoot, 'Cat', 'Pack A')]: { description: '', found: false },
+      [path.join(base, 'older', 'Lib', 'Cat', 'Pack A')]: { description: 'Store text', found: true, url: 'https://x' },
+    });
+    const meta = createPathMap({ store: metaStore, field: 'meta', getLibraries: () => libsRef.list, merge: mergeMetaValues });
+    const rels = () => new Map([[libsRef.list[0].id, new Set(['Cat', 'Cat/Pack A'])]]);
+    const st1 = meta.rebase(rels());
+    assert.strictEqual(st1.converted, 1);
+    assert.strictEqual(st1.rebased, 1, 'old-root record matched by relative tail');
+    assert.deepStrictEqual(Object.keys(metaStore.get('meta')), ['libA|Cat/Pack A'], 'one relative key after merge');
+    assert.strictEqual(meta.get(path.join(oldRoot, 'Cat', 'Pack A')).description, 'Store text', 'merge keeps the found description');
+    // Move the folder; only the library path changes, records stay attached.
+    const newRoot = path.join(base, 'new', 'Lib');
+    fs.mkdirSync(path.dirname(newRoot), { recursive: true });
+    fs.renameSync(oldRoot, newRoot);
+    libsRef.list = [{ ...libsRef.list[0], path: newRoot }];
+    assert.strictEqual(meta.getAll()[path.join(newRoot, 'Cat', 'Pack A')].description, 'Store text', 'record follows the moved root');
+    // Library removed and added again under a new id: orphaned records re-attach.
+    libsRef.list = [{ id: 'libB', name: 'Lib', path: newRoot }];
+    const st2 = meta.rebase(new Map([['libB', new Set(['Cat', 'Cat/Pack A'])]]));
+    assert.strictEqual(st2.rebased, 1);
+    assert.strictEqual(meta.get(path.join(newRoot, 'Cat', 'Pack A')).description, 'Store text', 'record re-attached to the new library id');
+    console.log('rebase ok: relative keys, old-root recovery, moved root, re-added library');
+  }
+
+  // ---- archive readers: gzip + plain-tar unitypackage, zip with nested package ----
+  {
+    const zlib = require('zlib');
+    const archives = require('../src/main/archives');
+    const { indexUnit } = require('../src/main/contentIndex');
+    const tarEntry = (name, data) => {
+      const body = Buffer.from(data);
+      const h = Buffer.alloc(512);
+      h.write(name, 0, 'utf8');
+      h.write('0000644\0', 100);
+      h.write('0000000\0', 108);
+      h.write('0000000\0', 116);
+      h.write(`${body.length.toString(8).padStart(11, '0')}\0`, 124);
+      h.write('00000000000\0', 136);
+      h.write('        ', 148);
+      h[156] = 48;
+      h.write('ustar\0', 257);
+      h.write('00', 263);
+      let sum = 0;
+      for (const b of h) sum += b;
+      h.write(`${sum.toString(8).padStart(6, '0')}\0 `, 148);
+      const pad = Buffer.alloc((512 - (body.length % 512)) % 512);
+      return Buffer.concat([h, body, pad]);
+    };
+    const pkgTar = Buffer.concat([
+      tarEntry('aaa/asset', 'using UnityEngine; class TrailerHitchModule {}'),
+      tarEntry('aaa/pathname', 'Assets/NWH/Modules/TrailerHitchModule.cs\n00'),
+      tarEntry('./bbb/pathname', 'Assets/NWH/URP/SnowTireFrictionPreset.asset'),
+      tarEntry('./bbb/asset', 'x'.repeat(5000)),
+      tarEntry('ccc/pathname', 'Assets/NWH'),
+      Buffer.alloc(1024),
+    ]);
+    // gzip with Asset Store metadata in FEXTRA
+    const gz = zlib.gzipSync(pkgTar);
+    const json = Buffer.from('{"unity_version":"2022.3.20f1","publisher":{"label":"NWH Coding"},"title":"NWH"}');
+    const sub = Buffer.concat([Buffer.from('A$'), Buffer.from([json.length & 255, json.length >> 8]), json]);
+    const withExtra = Buffer.concat([gz.subarray(0, 3), Buffer.from([gz[3] | 4]), gz.subarray(4, 10), Buffer.from([sub.length & 255, sub.length >> 8]), sub, gz.subarray(10)]);
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'assetvault-pkg-'));
+    fs.writeFileSync(path.join(dir, 'NWH.unitypackage'), withExtra);
+    fs.writeFileSync(path.join(dir, 'Plain.unitypackage'), pkgTar);
+    const r1 = await archives.readUnityPackage(fs.createReadStream(path.join(dir, 'NWH.unitypackage')));
+    assert.deepStrictEqual(r1.files.map((f) => f.path).sort(), ['Assets/NWH/Modules/TrailerHitchModule.cs', 'Assets/NWH/URP/SnowTireFrictionPreset.asset']);
+    assert.strictEqual(r1.meta.unity_version, '2022.3.20f1');
+    const r2 = await archives.readUnityPackage(fs.createReadStream(path.join(dir, 'Plain.unitypackage')));
+    assert.strictEqual(r2.files.length, 2, 'plain (uncompressed) tar packages are read too');
+    const m = await indexUnit({ id: 'u', libraryId: 'l', rel: 'NWH', folder: dir });
+    assert.ok(m.files.some((f) => f[0] === 'NWH.unitypackage::Assets/NWH/Modules/TrailerHitchModule.cs'));
+    assert.deepStrictEqual(m.summary.unityVersions, ['2022.3.20f1']);
+    assert.strictEqual(m.summary.publisher, 'NWH Coding');
+    assert.deepStrictEqual(m.summary.pipelines, ['URP']);
+    assert.strictEqual(await indexUnit({ id: 'u', libraryId: 'l', rel: 'NWH', folder: dir }, m.sig), null, 'unchanged pack is skipped');
+    console.log('archives ok: gzip/plain unitypackage, store metadata, pipeline evidence, change detection');
+  }
   wireBridge.server.close();
   console.log('SMOKE PASS');
   process.exit(0);

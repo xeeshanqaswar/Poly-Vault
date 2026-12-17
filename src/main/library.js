@@ -70,6 +70,8 @@ const IGNORED_DIR_NAMES = new Set([
 
 const IGNORE_MARKERS = ['.nomedia', '.assetvault-ignore'];
 
+const ARCHIVE_EXTENSIONS = ['.unitypackage', '.zip', '.rar', '.7z'];
+
 const MAX_SCAN_DEPTH = 12;   // max sub-folder depth for nested assets
 const MAX_SCAN_FILES = 4000; // safety cap per asset folder
 
@@ -314,6 +316,9 @@ function scanDirectory(lib, absPath, rel, depth, getTags, getMeta) {
     const info = statInfo(absPath);
     const sizeBytes = sizeOfDir(files);
     const kindCounts = buildKindCounts(importables);
+    const archives = Array.from(new Set(
+      files.map((f) => path.extname(f.name).toLowerCase()).filter((ext) => ARCHIVE_EXTENSIONS.includes(ext))
+    )).sort();
 
     return {
       type: 'asset',
@@ -331,7 +336,8 @@ function scanDirectory(lib, absPath, rel, depth, getTags, getMeta) {
       description: getMeta ? getMeta(absPath) || '' : '',
       children: [],
       asset: {
-        id: `${lib.id}:${hashString(absPath)}`,
+        // Keyed by the library-relative path so the id survives a moved root.
+        id: `${lib.id}:${hashString(rel)}`,
         name,
         relPath: rel,
         category: rel, // parent relative path; replaced with parent rel by flatten
@@ -341,6 +347,7 @@ function scanDirectory(lib, absPath, rel, depth, getTags, getMeta) {
         sizeBytes,
         fileCount: files.length,
         kindCounts,
+        archives,
         preview: preview ? { path: preview.path, rel: preview.rel } : null,
         importables,
         importable: importables.length > 0,
@@ -474,6 +481,8 @@ module.exports = {
   IMPORTABLE_EXTENSIONS,
   MESH_EXTENSIONS,
   IMAGE_EXTENSIONS,
+  AUDIO_EXTENSIONS,
+  ARCHIVE_EXTENSIONS,
   scanLibrary,
   listFilesRecursive,
   hashString,

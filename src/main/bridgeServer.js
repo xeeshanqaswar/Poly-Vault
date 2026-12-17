@@ -7,6 +7,7 @@ const crypto = require('crypto');
 
 const { scanLibrary } = require('./library');
 const { createAgentHub } = require('./agentHub');
+const { buildHierarchy } = require('./catalog');
 
 const ALLOWED_PREVIEW_EXT = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif']);
 const PREVIEW_CACHE_CONTROL = 'private, max-age=3600';
@@ -139,7 +140,7 @@ function sanitizeScope(raw) {
  * agentExports => { getAll(): Export[], add(record): void }  (agent export log)
  * onJobsChanged(jobs) => called whenever the job queue is mutated (cheap to persist).
  */
-function startBridge({ host = '127.0.0.1', port = 7100, getState, tags, meta, onJobsChanged, onDiag, enrichment, update, agentExports }) {
+function startBridge({ host = '127.0.0.1', port = 7100, getState, tags, meta, onJobsChanged, onDiag, enrichment, update, agentExports, favorites, libraries: libraryOps, contentIndex }) {
   let lastUnitySeen = 0; // epoch ms of the last /api/unity/* request (Unity plugin poll)
 
   // Full rescan used by /api/library and by the agent tools. Tags/meta are read
@@ -165,6 +166,10 @@ function startBridge({ host = '127.0.0.1', port = 7100, getState, tags, meta, on
     getVersion: () => getState().version || '',
     mcpUrl: `http://${host}:${port}/mcp`,
     exports: agentExports || { getAll: () => [], add: () => {} },
+    getMeta: () => (meta && meta.getAll ? meta.getAll() : {}),
+    getTags: () => (tags && tags.getAll ? tags.getAll() : {}),
+    getFavorites: () => (favorites && favorites.getAll ? favorites.getAll() : {}),
+    getContentIndex: () => (contentIndex ? contentIndex() : null),
   });
 
   const server = http.createServer(async (req, res) => {
@@ -199,12 +204,41 @@ function startBridge({ host = '127.0.0.1', port = 7100, getState, tags, meta, on
         return;
       }
 
+      if (req.method === 'POST' && route === '/api/libraries/relocate') {
+        const body = await readBody(req);
+        if (!libraryOps || !libraryOps.relocate) {
+          sendJson(res, 501, { ok: false, error: 'relocation is not supported' });
+          return;
+        }
+        if (!body || typeof body.id !== 'string' || typeof body.path !== 'string' || !path.isAbsolute(body.path)) {
+          sendJson(res, 400, { ok: false, error: 'id and an absolute path are required' });
+          return;
+        }
+        try {
+          const libraries = libraryOps.relocate(body.id, body.path);
+          sendJson(res, 200, { ok: true, libraries });
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: String((err && err.message) || err) });
+        }
+        return;
+      }
+
+      if (req.method === 'GET' && route === '/api/content-index') {
+        const ci = contentIndex ? contentIndex() : null;
+        sendJson(res, 200, { ok: true, status: ci ? ci.status() : null });
+        return;
+      }
+
       if (req.method === 'GET' && route === '/api/library') {
         const rescanned = scanAll();
         if (enrichment && enrichment.request) {
+          // Store lookups go by folder name, so only whole packs are looked up:
+          // a "Demo" or "Character" sub-folder would match some other product.
           const fresh = [];
           for (const lib of rescanned) {
-            for (const a of lib.assets || []) fresh.push({ path: a.folder, name: a.name });
+            for (const n of buildHierarchy(lib)) {
+              if (n.level === 'pack' && !n.isCollection) fresh.push({ path: n.folder, name: n.name });
+            }
           }
           if (fresh.length) enrichment.request(fresh);
         }
@@ -280,6 +314,29 @@ function startBridge({ host = '127.0.0.1', port = 7100, getState, tags, meta, on
         return;
       }
 
+      // Assets the user marked as favorite, keyed by asset folder path.
+      if (req.method === 'GET' && route === '/api/favorites') {
+        const favMap = favorites && favorites.getAll ? favorites.getAll() : {};
+        sendJson(res, 200, { ok: true, favorites: favMap });
+        return;
+      }
+
+      if (req.method === 'PUT' && route === '/api/favorites') {
+        const body = await readBody(req);
+        const target = body && body.path;
+        if (!target || !favorites || !favorites.set) {
+          sendJson(res, 400, { ok: false, error: 'missing path' });
+          return;
+        }
+        if (!withinLibrary(target, libs)) {
+          sendJson(res, 403, { ok: false, error: 'path outside libraries' });
+          return;
+        }
+        const favorite = favorites.set(target, body.favorite === true);
+        sendJson(res, 200, { ok: true, path: target, favorite });
+        return;
+      }
+
       if (req.method === 'GET' && route === '/api/meta') {
         const metaMap = meta && meta.getAll ? meta.getAll() : {};
         sendJson(res, 200, { ok: true, meta: metaMap });
@@ -297,9 +354,35 @@ function startBridge({ host = '127.0.0.1', port = 7100, getState, tags, meta, on
           sendJson(res, 403, { ok: false, error: 'path outside libraries' });
           return;
         }
-        const description = body.description == null ? '' : String(body.description).trim();
-        const saved = meta.set(target, description);
-        sendJson(res, 200, { ok: true, path: target, description: saved });
+        // A body may carry a description, a source url, or both. A body with
+        // only `url` leaves the description alone (and vice versa).
+        const hasUrl = Object.prototype.hasOwnProperty.call(body, 'url');
+        const hasDesc = !hasUrl || Object.prototype.hasOwnProperty.call(body, 'description');
+        let savedUrl;
+        if (hasUrl) {
+          if (!meta.setUrl) {
+            sendJson(res, 400, { ok: false, error: 'source links not supported' });
+            return;
+          }
+          const url = body.url == null ? '' : String(body.url).trim();
+          if (url && !/^https?:\/\/[^\s]+$/i.test(url)) {
+            sendJson(res, 400, { ok: false, error: 'url must start with http:// or https://' });
+            return;
+          }
+          savedUrl = meta.setUrl(target, url);
+        }
+        let savedDesc;
+        if (hasDesc) {
+          const description = body.description == null ? '' : String(body.description).trim();
+          savedDesc = meta.set(target, description);
+        }
+        const current = (meta.getAll ? meta.getAll() : {})[path.resolve(target)] || {};
+        sendJson(res, 200, {
+          ok: true,
+          path: target,
+          description: savedDesc !== undefined ? savedDesc : current.description || '',
+          url: savedUrl !== undefined ? savedUrl : current.url || '',
+        });
         return;
       }
 

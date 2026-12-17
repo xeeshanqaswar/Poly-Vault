@@ -9,6 +9,9 @@ const { startBridge } = require('./bridgeServer');
 const { scanLibrary, hashString } = require('./library');
 const { findAndFetchDescription } = require('./unityAssetStore');
 const { createEnrichment, mergeMetaEntry } = require('./enrichment');
+const { createPathMap, mergeMetaValues, mergeTagValues } = require('./pathKeys');
+const { createContentIndexer } = require('./contentIndex');
+const { buildHierarchy, contentUnits } = require('./catalog');
 
 const APP_NAME = 'Poly Vault';
 const APP_VERSION = app.getVersion();
@@ -19,6 +22,11 @@ let jobsStore;
 let exportsStore;
 let tagsStore;
 let metaStore;
+let favoritesStore;
+let tagMap;
+let metaMap;
+let favMap;
+let contentIndexer = null;
 let bridge;
 
 // Pre-0.3 builds used "Asset Vault" as the product name (and thus the
@@ -62,6 +70,10 @@ function addLibrary(absPath) {
     return libs;
   }
   const normalized = path.resolve(absPath);
+  // A library whose folder is gone and that has the same folder name was most
+  // likely moved: keep its id so tags, descriptions and favorites follow it.
+  const moved = libs.find((l) => !fs.existsSync(l.path) && path.basename(l.path) === path.basename(normalized));
+  if (moved) return relocateLibrary(moved.id, normalized);
   const lib = {
     id: `lib_${hashString(normalized)}`,
     name: path.basename(normalized) || normalized,
@@ -70,7 +82,49 @@ function addLibrary(absPath) {
   };
   libs.push(lib);
   persistLibraries(libs);
+  rebaseStores();
   return libs;
+}
+
+function relocateLibrary(id, newPath) {
+  const libs = settings.get('libraries') || [];
+  const lib = libs.find((l) => l.id === id);
+  if (!lib) throw new Error(`unknown library: ${id}`);
+  const normalized = path.resolve(newPath);
+  if (!fs.existsSync(normalized)) throw new Error(`folder not found: ${normalized}`);
+  lib.previousPaths = Array.from(new Set([...(lib.previousPaths || []), lib.path])).slice(-5);
+  lib.path = normalized;
+  persistLibraries(libs);
+  rebaseStores();
+  return libs;
+}
+
+// Moves per-path records onto library-relative keys and re-attaches records
+// left behind by a library that moved or was removed and added again.
+function rebaseStores() {
+  if (!tagMap || !metaMap || !favMap) return null;
+  const relsByLib = new Map();
+  for (const lib of settings.get('libraries') || []) {
+    if (!fs.existsSync(lib.path)) continue;
+    const scan = scanLibrary(lib);
+    const rels = new Set();
+    const walk = (nodes) => {
+      for (const n of nodes) {
+        rels.add(n.rel);
+        if (n.children) walk(n.children);
+      }
+    };
+    walk(scan.tree || []);
+    relsByLib.set(lib.id, rels);
+  }
+  const stats = {
+    meta: metaMap.rebase(relsByLib),
+    tags: tagMap.rebase(relsByLib),
+    favorites: favMap.rebase(relsByLib),
+  };
+  if (process.env.ASSETVAULT_DEBUG) console.log('[Poly Vault] rebase', JSON.stringify(stats));
+  if (contentIndexer) contentIndexer.schedule();
+  return stats;
 }
 
 function removeLibrary(id) {
@@ -179,6 +233,7 @@ if (!app.requestSingleInstanceLock()) {
     exportsStore = new JsonStore(path.join(app.getPath('userData'), 'asset-vault-exports.json'), { exports: [] });
     tagsStore = new JsonStore(path.join(app.getPath('userData'), 'asset-vault-tags.json'), { tags: {} });
     metaStore = new JsonStore(path.join(app.getPath('userData'), 'asset-vault-meta.json'), { meta: {} });
+    favoritesStore = new JsonStore(path.join(app.getPath('userData'), 'asset-vault-favorites.json'), { favorites: {} });
 
     // ---- Description & tag enrichment engine -------------------------------
     // Newly discovered assets run through the store lookup in the MAIN process
@@ -186,30 +241,20 @@ if (!app.requestSingleInstanceLock()) {
     // persisted into the meta store and derived tags are merged into the tag
     // store. Assets keep a fetchedAt marker so they are never re-fetched on
     // every scan poll.
-    const metaOf = (p) => {
-      const all = metaStore.get('meta') || {};
-      return all[path.resolve(p)] || null;
-    };
-    const writeMetaEntry = (p, entry) => {
-      const all = metaStore.get('meta') || {};
-      const key = path.resolve(p);
-      all[key] = mergeMetaEntry(all[key], entry);
-      metaStore.set('meta', all);
-      return all[key];
-    };
-    const tagsMap = () => tagsStore.get('tags') || {};
+    const libsNow = () => settings.get('libraries') || [];
+    tagMap = createPathMap({ store: tagsStore, field: 'tags', getLibraries: libsNow, merge: mergeTagValues });
+    metaMap = createPathMap({ store: metaStore, field: 'meta', getLibraries: libsNow, merge: mergeMetaValues });
+    favMap = createPathMap({ store: favoritesStore, field: 'favorites', getLibraries: libsNow, merge: (a, b) => a || b });
+
+    const metaOf = (p) => metaMap.get(p) || null;
+    const writeMetaEntry = (p, entry) => metaMap.set(p, mergeMetaEntry(metaMap.get(p), entry));
+    const tagsMap = () => tagMap.getAll();
     const tagOf = (p) => {
-      const v = tagsMap()[path.resolve(p)];
+      const v = tagMap.get(p);
       return Array.isArray(v) ? v : [];
     };
     const setTagsFor = (entries) => {
-      const all = tagsMap();
-      for (const e of entries) {
-        const key = path.resolve(e.path);
-        if (!e.tags || !e.tags.length) delete all[key];
-        else all[key] = e.tags;
-      }
-      tagsStore.set('tags', all);
+      tagMap.setMany(entries.map((e) => ({ path: e.path, value: e.tags && e.tags.length ? e.tags : null })));
     };
 
     const enrichment = createEnrichment({
@@ -239,14 +284,14 @@ if (!app.requestSingleInstanceLock()) {
       return out;
     };
     const scanWithTagsAndMeta = () => {
-      const tagMap = tagsMap();
-      const metaMap = metaStore.get('meta') || {};
+      const tagView = tagsMap();
+      const metaView = metaMap.getAll();
       const getTagsFor = (absPath) => {
-        const v = tagMap[path.resolve(absPath)];
+        const v = tagView[path.resolve(absPath)];
         return Array.isArray(v) ? v : [];
       };
       const getMetaFor = (absPath) => {
-        const e = metaMap[path.resolve(absPath)];
+        const e = metaView[path.resolve(absPath)];
         return e && e.description ? e.description : '';
       };
       return (settings.get('libraries') || []).map((lib) =>
@@ -285,20 +330,35 @@ if (!app.requestSingleInstanceLock()) {
       addLibrary(process.env.ASSETVAULT_BOOT_LIBRARY);
     }
 
+    // ---- Pack content index (files inside archives and folders) -----------
+    contentIndexer = createContentIndexer({
+      cacheDir: path.join(app.getPath('userData'), 'content-index'),
+      getUnits: () => {
+        const units = [];
+        for (const lib of settings.get('libraries') || []) {
+          if (!fs.existsSync(lib.path)) continue;
+          units.push(...contentUnits(buildHierarchy(scanLibrary(lib))));
+        }
+        return units;
+      },
+      concurrency: 2,
+    });
+    rebaseStores();
+    if (process.env.ASSETVAULT_NO_CONTENT_INDEX !== '1') {
+      contentIndexer.schedule(5000);
+      setInterval(() => contentIndexer.schedule(0), 15 * 60 * 1000).unref();
+    }
+
     const serverCfg = settings.get('server') || { host: '127.0.0.1', port: 7100 };
     bridge = startBridge({
       host: serverCfg.host || '127.0.0.1',
       port: serverCfg.port || 7100,
       getState,
       tags: {
-        getAll: () => tagsStore.get('tags') || {},
+        getAll: () => tagMap.getAll(),
         set: (targetPath, list) => {
-          const all = tagsStore.get('tags') || {};
-          const key = path.resolve(targetPath);
-          if (!list || list.length === 0) delete all[key];
-          else all[key] = list;
-          tagsStore.set('tags', all);
-          return all[key] || [];
+          tagMap.set(targetPath, list && list.length ? list : null);
+          return tagMap.get(targetPath) || [];
         },
         applyBulk: (entries) => {
           setTagsFor(entries);
@@ -306,16 +366,45 @@ if (!app.requestSingleInstanceLock()) {
         },
       },
       meta: {
-        getAll: () => metaStore.get('meta') || {},
+        getAll: () => metaMap.getAll(),
         set: (targetPath, description) => {
-          const all = metaStore.get('meta') || {};
-          const key = path.resolve(targetPath);
-          if (!description) delete all[key];
-          else all[key] = { ...(all[key] || {}), description };
-          metaStore.set('meta', all);
-          return all[key] ? all[key].description : '';
+          const prev = metaMap.get(targetPath) || {};
+          // Clearing the description keeps the rest of the record (source
+          // link, fetch marker); the record is dropped only once it is empty.
+          if (!description && !prev.url && !prev.fetchedAt) metaMap.set(targetPath, null);
+          else metaMap.set(targetPath, { ...prev, description: description || '' });
+          const now = metaMap.get(targetPath);
+          return now ? now.description : '';
+        },
+        // Sets (or clears, with '') a hand-entered source link. A manual link
+        // wins over the one the store lookup found, and later lookups never
+        // replace it. Clearing it removes the link altogether.
+        setUrl: (targetPath, url) => {
+          const next = { ...(metaMap.get(targetPath) || {}) };
+          if (url) {
+            next.url = url;
+            next.urlManual = true;
+          } else {
+            delete next.url;
+            delete next.urlManual;
+          }
+          if (!next.description && !next.url && !next.fetchedAt) metaMap.set(targetPath, null);
+          else metaMap.set(targetPath, next);
+          const now = metaMap.get(targetPath);
+          return now && now.url ? now.url : '';
         },
       },
+      favorites: {
+        getAll: () => favMap.getAll(),
+        set: (targetPath, favorite) => {
+          favMap.set(targetPath, favorite ? true : null);
+          return !!favMap.get(targetPath);
+        },
+      },
+      libraries: {
+        relocate: (id, newPath) => relocateLibrary(id, newPath),
+      },
+      contentIndex: () => contentIndexer,
       enrichment: enrichmentEnabled
         ? {
           request: (items, opts) => enrichment.request(items, opts),

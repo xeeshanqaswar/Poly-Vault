@@ -27,6 +27,9 @@
             <div id="tag-popover" class="popover hidden"></div>
           </div>
         </div>
+        <button id="btn-favorites" class="toolbar-btn" title="Show only favorite assets" aria-label="Favorites" aria-pressed="false">
+          <span class="fav-label">Favorites</span> <span id="favorites-count" class="filter-count"></span>
+        </button>
         <div class="agents-wrap">
           <button id="btn-agents" class="toolbar-btn" title="Coding agents connected over MCP">
             Agents <span id="agents-count" class="filter-count"></span>
@@ -34,7 +37,7 @@
           <div id="agents-popover" class="popover agents-popover hidden"></div>
         </div>
         <div class="update-wrap">
-          <button id="btn-update" class="toolbar-btn" title="Scan for changes and fetch missing descriptions for the selected library, folder, or asset">Update</button>
+          <button id="btn-update" class="toolbar-btn" title="Rescan the selected library, folder, or asset for changes and refresh its store details">Rescan</button>
           <span id="update-status" class="update-status"></span>
         </div>
         <button id="btn-add-library" class="toolbar-btn primary" title="Add a folder that contains category subfolders">Add Library</button>
@@ -61,7 +64,10 @@
       <aside id="sidebar">
         <div class="sidebar-head">
           <div class="panel-title">Libraries</div>
-          <button id="btn-collapse-all" class="collapse-all" title="Collapse all folders">Collapse all</button>
+          <div class="tree-actions">
+            <button id="btn-expand-all" class="collapse-all" title="Expand all folders" aria-label="Expand all folders"></button>
+            <button id="btn-collapse-all" class="collapse-all" title="Collapse all folders" aria-label="Collapse all folders"></button>
+          </div>
         </div>
         <div id="lib-list" class="lib-list"></div>
         <div id="sidebar-empty" class="empty-hint">

@@ -8,11 +8,15 @@ const state = {
   libraries: [],         // full scans from /api/library (tree + assets)
   tagData: {},           // { absPath: string[] }
   metaData: {},          // { absPath: description }
+  metaUrls: {},          // { absPath: source website url }
+  metaUrlManual: {},     // { absPath: true } when the link was entered by hand
   jobsByAsset: new Map(),// assetId -> latest job
   activeLibId: null,
   activeNode: null,      // { libId, rel } folder filter (= null for whole library / all)
   expanded: new Set(),   // `${libId}::${rel}` container keys
   activeTags: new Set(),
+  favorites: {},         // { absPath: true }
+  favoritesOnly: false,
   selectedAssetId: null,
   detail: null,          // { kind:'asset'|'container'|'library', assetId?, libId?, rel? } | null
   search: '',
@@ -35,6 +39,9 @@ function el(tag, className, text, title) {
 // Inline lucide.dev icons (stroke/fill via currentColor so themes just work).
 const ICONS = {
   chevron: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>',
+  chevronsUpDown: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m7 15 5 5 5-5"/><path d="m7 9 5-5 5 5"/></svg>',
+  chevronsDownUp: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m7 20 5-5 5 5"/><path d="m7 4 5 5 5-5"/></svg>',
+  star: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m12 2 3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/></svg>',
   chevronsUp: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m17 11-5-5-5 5"/><path d="m17 18-5-5-5 5"/></svg>',
   folder: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>',
   folderOpen: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"/></svg>',
@@ -56,6 +63,7 @@ const ICONS = {
   music: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>',
   fileQuestion: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/><circle cx="12" cy="17" r=".5" fill="currentColor"/><path d="M10 13a2 2 0 0 1 3.8-1c0 1-1.8 1.5-1.8 2.5"/></svg>',
   fileText: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/><line x1="16" x2="8" y1="13" y2="13"/><line x1="16" x2="8" y1="17" y2="17"/><line x1="10" x2="8" y1="9" y2="9"/></svg>',
+  copy: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>',
   externalLink: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>',
   trash: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/></svg>',
   clock: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>',
@@ -81,6 +89,7 @@ function iconBtn(cls, icon, label) {
 }
 
 let lastDataSig = null;
+let didInitialExpand = false;
 
 function fmtBytes(bytes) {
   if (bytes == null) return '';
@@ -193,27 +202,22 @@ function toggleInspector(forceOpen) {
     detail.classList.remove('collapsed');
     split.classList.remove('collapsed');
     if (btn) btn.classList.add('active');
-    try { localStorage.setItem('av.layout.detailCollapsed', 'false'); } catch (_) {}
   } else {
     detail.classList.add('collapsed');
     split.classList.add('collapsed');
     if (btn) btn.classList.remove('active');
-    try { localStorage.setItem('av.layout.detailCollapsed', 'true'); } catch (_) {}
   }
 }
 
 function restoreLayout() {
+  // The details panel starts closed on every launch; double-clicking an asset
+  // (or the inspector button) opens it.
+  toggleInspector(false);
   try {
     const sw = parseInt(localStorage.getItem('av.layout.sidebar'), 10);
     if (sw && sw >= 200) $('#sidebar').style.width = `${sw}px`;
     const dw = parseInt(localStorage.getItem('av.layout.detail'), 10);
     if (dw && dw >= 260) $('#detail').style.width = `${dw}px`;
-    const detailCollapsed = localStorage.getItem('av.layout.detailCollapsed') === 'true';
-    if (detailCollapsed) toggleInspector(false);
-    else {
-      const btn = $('#btn-toggle-inspector');
-      if (btn) btn.classList.add('active');
-    }
   } catch (_) { /* ignore */ }
 }
 
@@ -340,6 +344,37 @@ function renderAgentsBadge() {
   if (btn) btn.classList.toggle('has-agents', connected > 0);
 }
 
+// A value the user can copy by clicking anywhere on it. The "copied" mark is
+// kept in module state so it survives the popover's periodic re-render.
+let copiedField = null; // { value, ok }
+let copiedTimer = 0;
+
+function buildCopyField(value, label) {
+  const done = copiedField && copiedField.value === value ? copiedField : null;
+  const btn = el('button', 'mcp-hint copy-field' + (done ? (done.ok ? ' copied' : ' copy-failed') : ''));
+  btn.type = 'button';
+  btn.title = done ? (done.ok ? 'Copied' : 'Could not copy') : 'Click to copy';
+  btn.setAttribute('aria-label', done && done.ok ? `${label} copied` : `Copy ${label}`);
+  btn.appendChild(el('span', 'copy-value', value));
+  btn.appendChild(iconSpan(done ? (done.ok ? 'check' : 'x') : 'copy', 'copy-icon'));
+  btn.addEventListener('click', async () => {
+    let ok = true;
+    try {
+      await navigator.clipboard.writeText(value);
+    } catch (_) {
+      ok = false;
+    }
+    copiedField = { value, ok };
+    renderAgentsPopover();
+    clearTimeout(copiedTimer);
+    copiedTimer = setTimeout(() => {
+      copiedField = null;
+      renderAgentsPopover();
+    }, 1500);
+  });
+  return btn;
+}
+
 function renderAgentsPopover() {
   const pop = $('#agents-popover');
   if (!pop || pop.classList.contains('hidden')) return;
@@ -354,8 +389,9 @@ function renderAgentsPopover() {
   if (!agents.length) {
     const empty = el('div', 'popover-empty');
     empty.appendChild(el('div', null, 'No agent connected yet. Point an MCP client at:'));
-    empty.appendChild(el('div', 'mcp-hint', mcp.url || 'http://127.0.0.1:7100/mcp'));
-    empty.appendChild(el('div', 'mcp-hint', `claude mcp add --transport http poly-vault ${mcp.url || 'http://127.0.0.1:7100/mcp'}`));
+    const url = mcp.url || 'http://127.0.0.1:7100/mcp';
+    empty.appendChild(buildCopyField(url, 'MCP address'));
+    empty.appendChild(buildCopyField(`claude mcp add --transport http poly-vault ${url}`, 'Claude Code command'));
     pop.appendChild(empty);
   } else {
     for (const agent of agents) {
@@ -437,12 +473,26 @@ async function loadPeripherals() {
   const metaJson = await metaRes.json();
   const rawMeta = metaJson.ok ? metaJson.meta || {} : {};
   const metaMap = {};
+  const urlMap = {};
+  const manualMap = {};
   for (const k of Object.keys(rawMeta)) {
     const v = rawMeta[k];
     metaMap[k] = typeof v === 'string' ? v : (v && v.description) || '';
+    if (v && typeof v === 'object' && safeWebUrl(v.url)) {
+      urlMap[k] = v.url;
+      if (v.urlManual) manualMap[k] = true;
+    }
   }
   state.tagData = tagData;
   state.metaData = metaMap;
+  state.metaUrls = urlMap;
+  state.metaUrlManual = manualMap;
+  try {
+    const favJson = await (await fetch(`${state.serverUrl}/api/favorites`)).json();
+    if (favJson.ok) state.favorites = favJson.favorites || {};
+  } catch (_) {
+    /* a bridge without favorites support */
+  }
   await pollJobs();
 }
 
@@ -457,11 +507,15 @@ async function refreshLibrary() {
 
     // scannedAt / serverTime change on every polling round; ignore them.
     const cleanLibraries = state.libraries.map((l) => ({ ...l, scannedAt: undefined }));
-    const sig = JSON.stringify([cleanLibraries, state.tagData, state.metaData]);
+    const sig = JSON.stringify([cleanLibraries, state.tagData, state.metaData, state.metaUrls, state.favorites]);
     const unchanged = sig === lastDataSig;
     lastDataSig = sig;
 
-    if (state.expanded.size === 0) expandAllLibraries();
+    // Expand everything on first load only, so "Collapse all" stays collapsed.
+    if (!didInitialExpand && state.libraries.length) {
+      expandAllLibraries();
+      didInitialExpand = true;
+    }
 
     setServerState(true);
 
@@ -565,6 +619,7 @@ function assetsFiltered(includeTags) {
       const decorated = { ...a, _libId: lib.id, _lib: lib.name };
 
       if (state.activeNode && !inSubtree(a.relPath, state.activeNode.rel)) continue;
+      if (state.favoritesOnly && !state.favorites[a.folder]) continue;
 
       if (includeTags && state.activeTags.size) {
         let ok = true;
@@ -640,6 +695,7 @@ function renderSidebar() {
     head.addEventListener('click', () => {
       const k = `lib::${lib.id}`;
       const opening = !state.expanded.has(k);
+      state.favoritesOnly = false;
       if (opening) {
         state.expanded.add(k);
         state.activeLibId = lib.id;
@@ -705,6 +761,9 @@ function renderTreeRow(node, libId, parent, depth) {
     row.appendChild(el('span', 'tree-name', node.name));
     row.appendChild(el('span', 'tree-count', String(node.count)));
     row.addEventListener('click', () => {
+      if (state.expanded.has(key)) state.expanded.delete(key);
+      else state.expanded.add(key);
+      state.favoritesOnly = false;
       state.activeLibId = libId;
       state.activeNode = { libId, rel: node.rel };
       state.selectedAssetId = null;
@@ -720,12 +779,16 @@ function renderTreeRow(node, libId, parent, depth) {
     ci.classList.add('tree-icon', 'asset-icon');
     row.appendChild(ci);
     row.appendChild(el('span', 'tree-name', node.name));
-    row.addEventListener('click', () => {
+    row.addEventListener('click', (e) => {
+      state.favoritesOnly = false;
       state.activeLibId = libId;
       state.activeNode = { libId, rel: node.rel };
       state.selectedAssetId = node.asset.id;
       state.detail = { kind: 'asset', libId, assetId: node.asset.id };
       refresh();
+      // The first click re-renders this row, so a 'dblclick' listener on it
+      // would never fire; the click count identifies the second click instead.
+      if (e.detail >= 2) toggleInspector(true);
     });
   }
   parent.appendChild(row);
@@ -754,7 +817,7 @@ function renderViewHead() {
   const stats = el('span', 'stats', '');
 
   if (!state.activeLibId && !state.activeNode) {
-    bc.appendChild(el('span', 'crumb current', 'All libraries'));
+    bc.appendChild(el('span', 'crumb current', state.favoritesOnly ? 'Favorites' : 'All libraries'));
     stats.textContent = `${countVisible()} assets`;
   } else {
     const libId = state.activeNode ? state.activeNode.libId : state.activeLibId;
@@ -796,6 +859,7 @@ function renderViewHead() {
 
   renderTagFilter();
   renderFilterBadge();
+  renderFavoritesButton();
   renderTagPopover();
 }
 
@@ -952,6 +1016,76 @@ function initTagPopover() {
   });
 }
 
+// ---------- favorites ----------
+
+function favoriteCount() {
+  return allAssets().filter((a) => state.favorites[a.folder]).length;
+}
+
+function renderFavoritesButton() {
+  const btn = $('#btn-favorites');
+  if (!btn) return;
+  btn.classList.toggle('active', state.favoritesOnly);
+  btn.setAttribute('aria-pressed', String(state.favoritesOnly));
+  btn.title = state.favoritesOnly ? 'Show all assets' : 'Show only favorite assets';
+  $('#favorites-count').textContent = favoriteCount() || '';
+}
+
+function toggleFavoritesOnly() {
+  state.favoritesOnly = !state.favoritesOnly;
+  // Start from every library so no favorite is hidden by an earlier folder
+  // selection; the sidebar can still narrow the list afterwards.
+  if (state.favoritesOnly) {
+    state.activeLibId = null;
+    state.activeNode = null;
+    state.selectedAssetId = null;
+    state.detail = null;
+  }
+  refresh();
+}
+
+function paintFavoriteButton(btn, a) {
+  const on = !!state.favorites[a.folder];
+  const label = on ? `Remove ${a.name} from favorites` : `Add ${a.name} to favorites`;
+  btn.classList.toggle('on', on);
+  btn.setAttribute('aria-pressed', String(on));
+  btn.setAttribute('aria-label', label);
+  btn.title = on ? 'Remove from favorites' : 'Add to favorites';
+}
+
+async function setFavorite(folder, favorite) {
+  try {
+    const res = await fetch(`${state.serverUrl}/api/favorites`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: folder, favorite }),
+    });
+    const json = await res.json();
+    if (!json.ok) return false;
+    if (json.favorite) state.favorites[folder] = true;
+    else delete state.favorites[folder];
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+function buildFavoriteButton(a) {
+  const btn = el('button', 'fav-btn');
+  btn.type = 'button';
+  btn.appendChild(iconSpan('star'));
+  paintFavoriteButton(btn, a);
+  btn.addEventListener('click', async (e) => {
+    e.stopPropagation(); // starring must not select the card
+    if (!(await setFavorite(a.folder, !state.favorites[a.folder]))) return;
+    paintFavoriteButton(btn, a);
+    renderViewHead();
+    if (state.favoritesOnly) renderGrid();
+  });
+  btn.addEventListener('dblclick', (e) => e.stopPropagation());
+  return btn;
+}
+
 // ---------- grid ----------
 
 function previewUrl(path) {
@@ -974,6 +1108,13 @@ function renderGridEmptyState(container) {
     const btn = el('button', 'toolbar-btn primary', 'Add Library');
     btn.insertBefore(iconSpan('plus', 'btn-icon'), btn.firstChild);
     btn.addEventListener('click', () => $('#btn-add-library').click());
+    wrap.appendChild(btn);
+  } else if (state.favoritesOnly && !state.search.trim() && !state.activeTags.size) {
+    wrap.appendChild(iconSpan('star', 'empty-state-icon'));
+    wrap.appendChild(el('div', 'empty-state-title', 'No favorites here'));
+    wrap.appendChild(el('p', 'empty-state-desc', 'Click the star on an asset to add it to your favorites.'));
+    const btn = el('button', 'toolbar-btn', 'Show all assets');
+    btn.addEventListener('click', toggleFavoritesOnly);
     wrap.appendChild(btn);
   } else if (state.search.trim() || state.activeTags.size > 0) {
     wrap.appendChild(iconSpan('search', 'empty-state-icon'));
@@ -1038,6 +1179,7 @@ function createCard(a, i) {
     badges.appendChild(el('span', 'badge', a.kinds.join(' \u00B7 ')));
   }
   thumb.appendChild(badges);
+  thumb.appendChild(buildFavoriteButton(a));
   card.appendChild(thumb);
 
   const body = el('div', 'card-body');
@@ -1059,12 +1201,7 @@ function createCard(a, i) {
     renderDetail();
   });
 
-  card.addEventListener('dblclick', () => {
-    toggleInspector(true);
-    if (a.folder) {
-      assetVault.openInExplorer(a.folder);
-    }
-  });
+  card.addEventListener('dblclick', () => toggleInspector(true));
 
   return card;
 }
@@ -1072,6 +1209,7 @@ function createCard(a, i) {
 function renderGrid() {
   const grid = $('#grid');
   const assets = assetsFiltered(true);
+  const token = ++currentGridToken;
   grid.innerHTML = '';
   const empty = $('#empty-state');
   if (!assets.length) {
@@ -1082,7 +1220,6 @@ function renderGrid() {
   empty.classList.remove('visible');
   empty.innerHTML = '';
 
-  const token = ++currentGridToken;
   const CHUNK_SIZE = 60;
   const firstBatch = assets.slice(0, CHUNK_SIZE);
   for (let i = 0; i < firstBatch.length; i++) {
@@ -1462,6 +1599,10 @@ function renderAssetDetail(content, asset) {
   content.appendChild(el('h2', '', asset.name));
   content.appendChild(el('div', 'sub', `${asset.category || asset.relPath} \u00B7 ${asset.fileCount} files \u00B7 ${fmtBytes(asset.sizeBytes)}`));
 
+  // Where this asset came from: right under the title so it is visible
+  // without scrolling.
+  content.appendChild(buildSourceLink(asset));
+
   content.appendChild(buildMetaGrid([
     ['Created', fmtDate(asset.created)],
     ['Modified', fmtDate(asset.updated)],
@@ -1625,6 +1766,163 @@ function renderLibraryDetail(content, { scan, addedAt }) {
   content.appendChild(pathFooter(scan.path));
 }
 
+// Only plain http(s) links are ever opened.
+function safeWebUrl(u) {
+  if (typeof u !== 'string') return '';
+  const t = u.trim();
+  return /^https?:\/\/[^\s]+$/i.test(t) ? t : '';
+}
+
+function hostLabel(u) {
+  try {
+    const h = new URL(u).hostname.replace(/^www\./, '');
+    return h === 'assetstore.unity.com' ? 'Unity Asset Store' : h;
+  } catch (_) {
+    return 'website';
+  }
+}
+
+// window.open is routed by the main process to the system browser.
+function openExternal(u) {
+  const safe = safeWebUrl(u);
+  if (safe) window.open(safe, '_blank', 'noopener');
+}
+
+function storeSearchUrl(name) {
+  return `https://assetstore.unity.com/?q=${encodeURIComponent(String(name || '').trim())}`;
+}
+
+// "Source" section of the asset sidebar: opens the page this asset came from
+// (found automatically on the Unity Asset Store, or entered by hand). With no
+// link yet it offers a store search for the asset's name and a way to add one.
+function buildSourceLink(asset) {
+  const key = asset.folder;
+  const wrap = el('div', 'source-link');
+  const head = el('div', 'desc-head');
+  head.appendChild(el('div', 'detail-section-title', 'Source'));
+  const actions = el('div', 'desc-actions');
+  const editBtn = iconBtn('desc-btn', 'pencil', 'Edit');
+  actions.appendChild(editBtn);
+  head.appendChild(actions);
+  wrap.appendChild(head);
+
+  const body = el('div', 'source-body');
+  const form = el('div', 'source-form hidden');
+  const input = el('input', 'source-input');
+  input.type = 'url';
+  input.placeholder = 'https://… (leave empty to remove)';
+  const saveBtn = iconBtn('desc-btn primary', 'check', 'Save');
+  form.appendChild(input);
+  form.appendChild(saveBtn);
+  const status = el('div', 'desc-status', '');
+  wrap.appendChild(body);
+  wrap.appendChild(form);
+  wrap.appendChild(status);
+
+  const renderBody = () => {
+    body.innerHTML = '';
+    const url = state.metaUrls[key] || '';
+    if (url) {
+      const open = iconBtn('source-open-btn', 'externalLink', `View on ${hostLabel(url)}`);
+      open.title = url;
+      open.addEventListener('click', () => openExternal(url));
+      body.appendChild(open);
+      const note = el('div', 'source-url', url);
+      note.title = state.metaUrlManual[key] ? 'Link added by you' : 'Matched automatically by name';
+      body.appendChild(note);
+      editBtn.querySelector('.btn-label').textContent = 'Edit';
+    } else {
+      const find = iconBtn('source-open-btn subtle', 'search', 'Search on Unity Asset Store');
+      find.title = `Search the Unity Asset Store for "${asset.name}"`;
+      find.addEventListener('click', () => openExternal(storeSearchUrl(asset.name)));
+      body.appendChild(find);
+      body.appendChild(el('div', 'source-url muted', 'No source link yet. Paste one with Add link.'));
+      editBtn.querySelector('.btn-label').textContent = 'Add link';
+    }
+  };
+
+  const setStatus = (msg, ok) => {
+    status.textContent = msg || '';
+    status.classList.toggle('ok', !!ok);
+    status.classList.toggle('bad', ok === false);
+  };
+
+  const close = () => {
+    form.classList.add('hidden');
+    body.classList.remove('hidden');
+    editBtn.classList.remove('hidden');
+  };
+
+  const save = async () => {
+    const next = input.value.trim();
+    if (next && !safeWebUrl(next)) {
+      setStatus('link must start with http:// or https://', false);
+      return;
+    }
+    if (next === (state.metaUrls[key] || '')) {
+      close();
+      setStatus('');
+      return;
+    }
+    setStatus('saving…');
+    const ok = await putSourceUrl(key, next);
+    close();
+    renderBody();
+    setStatus(ok ? 'saved' : 'error saving', ok);
+  };
+
+  editBtn.addEventListener('click', () => {
+    editBtn.blur();
+    input.value = state.metaUrls[key] || '';
+    body.classList.add('hidden');
+    editBtn.classList.add('hidden');
+    form.classList.remove('hidden');
+    setStatus('');
+    input.focus();
+  });
+  saveBtn.addEventListener('click', () => {
+    saveBtn.blur();
+    save();
+  });
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      save();
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      close();
+      setStatus('');
+    }
+  });
+
+  renderBody();
+  return wrap;
+}
+
+async function putSourceUrl(targetPath, url) {
+  try {
+    const res = await fetch(`${state.serverUrl}/api/meta`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      // The current description rides along so a bridge that does not know
+      // about `url` (the Tauri port) keeps it instead of clearing it.
+      body: JSON.stringify({ path: targetPath, url, description: state.metaData[targetPath] || '' }),
+    });
+    const json = await res.json();
+    if (!json.ok || !Object.prototype.hasOwnProperty.call(json, 'url')) return false;
+    if (json.url) {
+      state.metaUrls[json.path] = json.url;
+      state.metaUrlManual[json.path] = true;
+    } else {
+      delete state.metaUrls[json.path];
+      delete state.metaUrlManual[json.path];
+    }
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
 async function putMeta(targetPath, description) {
   try {
     const res = await fetch(`${state.serverUrl}/api/meta`, {
@@ -1677,7 +1975,7 @@ async function cancelImportJob(jobId) {
   } catch (_) {}
 }
 
-// ---------- update (rescan + enrich) ----------
+// ---------- rescan (and enrich) ----------
 
 function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
@@ -1693,7 +1991,7 @@ async function fetchEnrichStatus() {
   }
 }
 
-// "Update" is scoped to the current selection: an asset updates just that
+// "Rescan" is scoped to the current selection: an asset updates just that
 // asset, a folder updates its subtree, a library updates its whole library,
 // and otherwise everything is scanned. New/missing descriptions are fetched
 // from the Unity Asset Store in the main process and tags are derived on top.
@@ -1753,7 +2051,7 @@ async function runUpdate() {
     btn.disabled = false;
     btn.classList.remove('loading');
     statusEl.classList.remove('hidden');
-    setStatus(`Update failed: ${(err && err.message) || 'unknown error'}`);
+    setStatus(`Rescan failed: ${(err && err.message) || 'unknown error'}`);
     await refreshLibrary();
     setTimeout(clearStatus, 6000);
     return;
@@ -1771,9 +2069,11 @@ function bindUi() {
   };
   withIcon('btn-tag-filter', 'tag');
   withIcon('btn-agents', 'plug');
+  withIcon('btn-favorites', 'star');
   withIcon('btn-update', 'refresh');
   withIcon('btn-add-library', 'plus');
-  withIcon('btn-collapse-all', 'chevronsUp');
+  withIcon('btn-collapse-all', 'chevronsDownUp');
+  withIcon('btn-expand-all', 'chevronsUpDown');
   const sw = document.querySelector('.search-input-wrap') || document.querySelector('.search-wrap');
   if (sw && typeof sw.insertBefore === 'function') sw.insertBefore(iconSpan('search', 'search-glyph'), sw.firstChild);
   $('#btn-add-library').addEventListener('click', async () => {
@@ -1781,6 +2081,11 @@ function bindUi() {
     await refreshLibrary();
   });
   $('#btn-update').addEventListener('click', runUpdate);
+  $('#btn-favorites').addEventListener('click', toggleFavoritesOnly);
+  $('#btn-expand-all').addEventListener('click', () => {
+    expandAllLibraries();
+    renderSidebar();
+  });
   $('#btn-collapse-all').addEventListener('click', () => {
     state.expanded.clear();
     if (state.activeLibId !== null) {
