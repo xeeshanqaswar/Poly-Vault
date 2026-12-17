@@ -80,12 +80,19 @@ jobs:
         if: matrix.os == 'macos-latest'
         working-directory: src-tauri
         env:
-          APPLE_CERTIFICATE: ${{ secrets.MAC_CSC_LINK }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          MAC_CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
+          MAC_CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
+          APPLE_ID_VAL: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID_VAL: ${{ secrets.APPLE_TEAM_ID }}
         run: |
+          if [ -n "${MAC_CSC_LINK:-}" ]; then
+            export APPLE_CERTIFICATE="$MAC_CSC_LINK"
+            export APPLE_CERTIFICATE_PASSWORD="${MAC_CSC_KEY_PASSWORD:-}"
+            [ -n "${APPLE_ID_VAL:-}" ] && export APPLE_ID="$APPLE_ID_VAL"
+            [ -n "${APPLE_APP_SPECIFIC_PASSWORD:-}" ] && export APPLE_PASSWORD="$APPLE_APP_SPECIFIC_PASSWORD"
+            [ -n "${APPLE_TEAM_ID_VAL:-}" ] && export APPLE_TEAM_ID="$APPLE_TEAM_ID_VAL"
+          fi
           cargo tauri build --target aarch64-apple-darwin --bundles dmg,app
           cargo tauri build --target x86_64-apple-darwin --bundles dmg,app
           ditto -c -k --sequesterRsrc --keepParent "target/aarch64-apple-darwin/release/bundle/macos/Poly Vault.app" "target/aarch64-apple-darwin/release/bundle/macos/PolyVault-arm64.zip"
