@@ -16,6 +16,7 @@ use tokio_util::io::ReaderStream;
 use tower_http::cors::CorsLayer;
 
 use crate::enrichment::EnrichItem;
+use crate::knowledge_graph::{list_asset_files_safe, read_asset_file_safe};
 use crate::library::LibraryScan;
 use crate::mcp;
 use crate::state::{create_job, prune_jobs, unity_seen_now, AppState, APP_NAME};
@@ -70,6 +71,18 @@ pub fn router(state: Arc<AppState>) -> Router {
             "/api/unity/import-jobs/{job_id}/{action}",
             post(unity_job_status),
         )
+        .route("/api/ai/overview", get(ai_overview))
+        .route("/api/ai/graph", get(ai_graph))
+        .route("/api/ai/search", get(ai_search))
+        .route("/api/ai/dir", get(ai_dir))
+        .route("/api/ai/node", get(ai_node))
+        .route("/api/ai/traverse", get(ai_traverse))
+        .route("/api/ai/path", get(ai_path))
+        .route("/api/ai/related", get(ai_related))
+        .route("/api/ai/files", get(ai_files))
+        .route("/api/ai/read", get(ai_read))
+        .route("/api/ai/rebuild", post(ai_rebuild))
+        .route("/api/ai/mcp-config", get(ai_mcp_config))
         .route("/__diag", get(diag))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .layer(CorsLayer::permissive())
@@ -111,16 +124,24 @@ fn asset_items(scans: &[LibraryScan]) -> Vec<EnrichItem> {
 
 async fn library(State(state): State<Arc<AppState>>) -> Response {
     let scan_state = Arc::clone(&state);
-    let scans = tokio::task::spawn_blocking(move || scan_state.scan_libraries())
-        .await
-        .unwrap_or_default();
+    let scans = tokio::task::spawn_blocking(move || {
+        let scans = scan_state.scan_libraries();
+        scan_state.update_knowledge_from_scans(&scans);
+        scans
+    })
+    .await
+    .unwrap_or_default();
 
     let crawl_state = Arc::clone(&state);
     let enrich_after = enrichment_enabled();
     tokio::spawn(async move {
-        let crawled = tokio::task::spawn_blocking(move || crawl_state.crawl_missing_packages())
-            .await
-            .unwrap_or_default();
+        let crawled = tokio::task::spawn_blocking(move || {
+            let crawled = crawl_state.crawl_missing_packages();
+            crawl_state.update_knowledge_from_scans(&crawled);
+            crawled
+        })
+        .await
+        .unwrap_or_default();
         if enrich_after {
             state.enrichment_request(asset_items(&crawled), false).await;
         }
@@ -152,7 +173,9 @@ async fn update(State(state): State<Arc<AppState>>, Json(body): Json<UpdateBody>
     let scope_for_run = scope.clone();
     let (libraries, targets) = tokio::task::spawn_blocking(move || {
         update_state.crawl_missing_packages();
-        update_state.run_update(&scope_for_run)
+        let res = update_state.run_update(&scope_for_run);
+        update_state.update_knowledge_from_scans(&res.0);
+        res
     })
     .await
     .unwrap_or_default();
@@ -633,6 +656,354 @@ async fn diag() -> Response {
     )
 }
 
+#[derive(Deserialize)]
+struct AiGraphQuery {
+    #[serde(default, rename = "libraryId")]
+    library_id: Option<String>,
+    #[serde(default, rename = "includeEdges")]
+    include_edges: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct AiSearchQuery {
+    #[serde(default)]
+    q: Option<String>,
+    #[serde(default)]
+    tags: Option<String>,
+    #[serde(default)]
+    kind: Option<String>,
+    #[serde(default)]
+    category: Option<String>,
+    #[serde(default, rename = "libraryId")]
+    library_id: Option<String>,
+    #[serde(default)]
+    importable: Option<String>,
+    #[serde(default)]
+    limit: Option<usize>,
+    #[serde(default)]
+    offset: Option<usize>,
+}
+
+#[derive(Deserialize)]
+struct AiDirQuery {
+    #[serde(default, rename = "libraryId")]
+    library_id: Option<String>,
+    #[serde(default)]
+    rel: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct AiNodeQuery {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    path: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct AiTraverseQuery {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    depth: Option<usize>,
+    #[serde(default)]
+    edges: Option<String>,
+    #[serde(default)]
+    direction: Option<String>,
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+#[derive(Deserialize)]
+struct AiPathQuery {
+    #[serde(default)]
+    from: Option<String>,
+    #[serde(default)]
+    to: Option<String>,
+    #[serde(default, rename = "maxDepth")]
+    max_depth: Option<usize>,
+}
+
+#[derive(Deserialize)]
+struct AiRelatedQuery {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+#[derive(Deserialize)]
+struct AiFilesQuery {
+    #[serde(default)]
+    id: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct AiReadQuery {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    file: Option<String>,
+    #[serde(default, rename = "maxBytes")]
+    max_bytes: Option<usize>,
+}
+
+async fn ai_overview(State(state): State<Arc<AppState>>) -> Response {
+    let idx = tokio::task::spawn_blocking(move || state.knowledge_index())
+        .await
+        .ok();
+    match idx {
+        Some(idx) => json_res(
+            StatusCode::OK,
+            json!({ "ok": true, "overview": idx.overview() }),
+        ),
+        None => error_res(StatusCode::INTERNAL_SERVER_ERROR, "failed to load knowledge index"),
+    }
+}
+
+async fn ai_graph(State(state): State<Arc<AppState>>, Query(q): Query<AiGraphQuery>) -> Response {
+    let lib_filter = q.library_id.unwrap_or_default();
+    let include_edges = q.include_edges.as_deref() != Some("0");
+    let Ok(idx) = tokio::task::spawn_blocking(move || state.knowledge_index()).await else {
+        return error_res(StatusCode::INTERNAL_SERVER_ERROR, "failed to load knowledge index");
+    };
+    let data = &idx.data;
+    if lib_filter.is_empty() {
+        let mut payload = json!({
+            "ok": true,
+            "version": data.version,
+            "builtAt": data.built_at,
+            "stats": data.stats,
+            "nodes": data.nodes,
+        });
+        if include_edges {
+            payload["edges"] = json!(data.edges);
+        }
+        return json_res(StatusCode::OK, payload);
+    }
+
+    let nodes: Vec<Value> = data
+        .nodes
+        .iter()
+        .filter(|n| {
+            n.get("libId").and_then(Value::as_str) == Some(lib_filter.as_str())
+                || matches!(
+                    n.get("type").and_then(Value::as_str),
+                    Some("tag" | "kind" | "category" | "pipeline")
+                )
+        })
+        .cloned()
+        .collect();
+    let ids: HashSet<&str> = nodes
+        .iter()
+        .filter_map(|n| n.get("id").and_then(Value::as_str))
+        .collect();
+
+    let mut payload = json!({
+        "ok": true,
+        "version": data.version,
+        "builtAt": data.built_at,
+        "libraryId": lib_filter,
+        "nodes": nodes,
+    });
+    if include_edges {
+        let edges: Vec<Value> = data
+            .edges
+            .iter()
+            .filter(|e| {
+                let f = e.get("from").and_then(Value::as_str).unwrap_or("");
+                let t = e.get("to").and_then(Value::as_str).unwrap_or("");
+                ids.contains(f) && ids.contains(t)
+            })
+            .cloned()
+            .collect();
+        payload["edges"] = json!(edges);
+    }
+    json_res(StatusCode::OK, payload)
+}
+
+async fn ai_search(State(state): State<Arc<AppState>>, Query(q): Query<AiSearchQuery>) -> Response {
+    let Ok(idx) = tokio::task::spawn_blocking(move || state.knowledge_index()).await else {
+        return error_res(StatusCode::INTERNAL_SERVER_ERROR, "failed to load knowledge index");
+    };
+    let tags: Vec<String> = q
+        .tags
+        .unwrap_or_default()
+        .split(',')
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let importable_only = matches!(q.importable.as_deref(), Some("1" | "true"));
+    let res = idx.search(
+        q.q.as_deref().unwrap_or(""),
+        &tags,
+        q.kind.as_deref().unwrap_or(""),
+        q.category.as_deref().unwrap_or(""),
+        q.library_id.as_deref().unwrap_or(""),
+        importable_only,
+        q.limit,
+        q.offset,
+    );
+    let mut payload = res;
+    if let Some(obj) = payload.as_object_mut() {
+        obj.insert("ok".into(), json!(true));
+    }
+    json_res(StatusCode::OK, payload)
+}
+
+async fn ai_dir(State(state): State<Arc<AppState>>, Query(q): Query<AiDirQuery>) -> Response {
+    let Ok(idx) = tokio::task::spawn_blocking(move || state.knowledge_index()).await else {
+        return error_res(StatusCode::INTERNAL_SERVER_ERROR, "failed to load knowledge index");
+    };
+    let Some(mut listing) = idx.list_directory(q.library_id.as_deref(), q.rel.as_deref().unwrap_or("")) else {
+        return error_res(StatusCode::NOT_FOUND, "directory not found");
+    };
+    if let Some(obj) = listing.as_object_mut() {
+        obj.insert("ok".into(), json!(true));
+    }
+    json_res(StatusCode::OK, listing)
+}
+
+async fn ai_node(State(state): State<Arc<AppState>>, Query(q): Query<AiNodeQuery>) -> Response {
+    if let Some(ref p) = q.path {
+        if !crate::paths::within_library(p, &state.library_paths()) {
+            return error_res(StatusCode::FORBIDDEN, "path outside libraries");
+        }
+    }
+    let key = q.id.or(q.path).unwrap_or_default();
+    if key.is_empty() {
+        return error_res(StatusCode::BAD_REQUEST, "missing id or path");
+    }
+    let Ok(idx) = tokio::task::spawn_blocking(move || state.knowledge_index()).await else {
+        return error_res(StatusCode::INTERNAL_SERVER_ERROR, "failed to load knowledge index");
+    };
+    let Some(mut res) = idx.node_with_neighbors(&key) else {
+        return error_res(StatusCode::NOT_FOUND, "node not found");
+    };
+    if let Some(obj) = res.as_object_mut() {
+        obj.insert("ok".into(), json!(true));
+    }
+    json_res(StatusCode::OK, res)
+}
+
+async fn ai_traverse(State(state): State<Arc<AppState>>, Query(q): Query<AiTraverseQuery>) -> Response {
+    let Some(id) = q.id.filter(|s| !s.is_empty()) else {
+        return error_res(StatusCode::BAD_REQUEST, "missing id");
+    };
+    let edge_types: Vec<String> = q
+        .edges
+        .unwrap_or_default()
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let dir = q.direction.unwrap_or_else(|| "both".to_string());
+    let Ok(idx) = tokio::task::spawn_blocking(move || state.knowledge_index()).await else {
+        return error_res(StatusCode::INTERNAL_SERVER_ERROR, "failed to load knowledge index");
+    };
+    let edge_slice = if edge_types.is_empty() {
+        None
+    } else {
+        Some(edge_types.as_slice())
+    };
+    let Some(mut res) = idx.traverse(&id, q.depth, edge_slice, &dir, q.limit) else {
+        return error_res(StatusCode::NOT_FOUND, "node not found");
+    };
+    if let Some(obj) = res.as_object_mut() {
+        obj.insert("ok".into(), json!(true));
+    }
+    json_res(StatusCode::OK, res)
+}
+
+async fn ai_path(State(state): State<Arc<AppState>>, Query(q): Query<AiPathQuery>) -> Response {
+    let (Some(from), Some(to)) = (q.from.filter(|s| !s.is_empty()), q.to.filter(|s| !s.is_empty())) else {
+        return error_res(StatusCode::BAD_REQUEST, "missing from or to");
+    };
+    let Ok(idx) = tokio::task::spawn_blocking(move || state.knowledge_index()).await else {
+        return error_res(StatusCode::INTERNAL_SERVER_ERROR, "failed to load knowledge index");
+    };
+    let mut res = idx.shortest_path(&from, &to, q.max_depth);
+    if let Some(obj) = res.as_object_mut() {
+        obj.insert("ok".into(), json!(true));
+    }
+    json_res(StatusCode::OK, res)
+}
+
+async fn ai_related(State(state): State<Arc<AppState>>, Query(q): Query<AiRelatedQuery>) -> Response {
+    let Some(id) = q.id.filter(|s| !s.is_empty()) else {
+        return error_res(StatusCode::BAD_REQUEST, "missing id");
+    };
+    let Ok(idx) = tokio::task::spawn_blocking(move || state.knowledge_index()).await else {
+        return error_res(StatusCode::INTERNAL_SERVER_ERROR, "failed to load knowledge index");
+    };
+    let Some(mut res) = idx.related(&id, q.limit) else {
+        return error_res(StatusCode::NOT_FOUND, "asset not found");
+    };
+    if let Some(obj) = res.as_object_mut() {
+        obj.insert("ok".into(), json!(true));
+    }
+    json_res(StatusCode::OK, res)
+}
+
+async fn ai_files(State(state): State<Arc<AppState>>, Query(q): Query<AiFilesQuery>) -> Response {
+    let Some(id) = q.id.filter(|s| !s.is_empty()) else {
+        return error_res(StatusCode::BAD_REQUEST, "missing id");
+    };
+    let libs = state.library_paths();
+    let Ok(idx) = tokio::task::spawn_blocking(move || state.knowledge_index()).await else {
+        return error_res(StatusCode::INTERNAL_SERVER_ERROR, "failed to load knowledge index");
+    };
+    let (code, body) = list_asset_files_safe(idx.resolve_node(&id), &libs);
+    let status = StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_REQUEST);
+    json_res(status, body)
+}
+
+async fn ai_read(State(state): State<Arc<AppState>>, Query(q): Query<AiReadQuery>) -> Response {
+    let (Some(id), Some(file)) = (q.id.filter(|s| !s.is_empty()), q.file.filter(|s| !s.is_empty())) else {
+        return error_res(StatusCode::BAD_REQUEST, "missing id or file");
+    };
+    let libs = state.library_paths();
+    let Ok(idx) = tokio::task::spawn_blocking(move || state.knowledge_index()).await else {
+        return error_res(StatusCode::INTERNAL_SERVER_ERROR, "failed to load knowledge index");
+    };
+    let (code, body) = read_asset_file_safe(idx.resolve_node(&id), &file, &libs, q.max_bytes);
+    let status = StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_REQUEST);
+    json_res(status, body)
+}
+
+async fn ai_rebuild(State(state): State<Arc<AppState>>) -> Response {
+    let Ok(idx) = tokio::task::spawn_blocking(move || state.rebuild_knowledge()).await else {
+        return error_res(StatusCode::INTERNAL_SERVER_ERROR, "failed to rebuild knowledge index");
+    };
+    json_res(StatusCode::OK, json!({ "ok": true, "overview": idx.overview() }))
+}
+
+async fn ai_mcp_config(State(state): State<Arc<AppState>>) -> Response {
+    let exe = std::env::current_exe()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|_| "poly-vault".to_string());
+    let http_url = format!("http://{}:{}/mcp", state.bridge_host, state.bridge_port);
+    json_res(
+        StatusCode::OK,
+        json!({
+            "ok": true,
+            "httpUrl": http_url,
+            "config": {
+                "mcpServers": {
+                    "poly-vault": {
+                        "type": "http",
+                        "url": http_url
+                    },
+                    "poly-vault-stdio": {
+                        "command": exe,
+                        "args": ["--mcp"]
+                    }
+                }
+            }
+        }),
+    )
+}
+
 fn sanitize_scope(raw: Option<&Value>) -> Value {
     let allowed = ["all", "library", "container", "asset"];
     let kind = raw
@@ -773,7 +1144,7 @@ mod tests {
             .json()
             .await
             .unwrap();
-        assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 6);
+        assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 13);
 
         let project = dir.path().join("project");
         let export: Value = client
@@ -1270,5 +1641,152 @@ mod tests {
             .unwrap();
         assert_eq!(job2["job"]["status"], "pending");
         assert_ne!(job2["job"]["id"].as_str().unwrap(), job1_id);
+    }
+
+    #[tokio::test]
+    async fn serves_knowledge_graph_ai_routes_and_unitypackage_inspection() {
+        use flate2::write::GzEncoder;
+        use flate2::Compression;
+        use std::io::Write;
+
+        fn hdr(name: &str, size: usize) -> [u8; 512] {
+            let mut h = [0u8; 512];
+            let nb = name.as_bytes();
+            h[..nb.len()].copy_from_slice(nb);
+            h[100..108].copy_from_slice(b"0000644\0");
+            h[108..116].copy_from_slice(b"0000000\0");
+            h[116..124].copy_from_slice(b"0000000\0");
+            h[124..136].copy_from_slice(format!("{size:011o}\0").as_bytes());
+            h[136..148].copy_from_slice(b"00000000000\0");
+            h[148..156].copy_from_slice(b"        ");
+            h[156] = b'0';
+            h[257..263].copy_from_slice(b"ustar\0");
+            h[263..265].copy_from_slice(b"00");
+            let sum: u32 = h.iter().map(|&b| b as u32).sum();
+            h[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+            h
+        }
+
+        fn build_pkg(items: &[(&str, &str, &[u8])]) -> Vec<u8> {
+            let mut enc = GzEncoder::new(Vec::new(), Compression::default());
+            for (guid, p, data) in items {
+                enc.write_all(&hdr(&format!("{guid}/asset"), data.len())).unwrap();
+                enc.write_all(data).unwrap();
+                let pad = (512 - (data.len() % 512)) % 512;
+                if pad > 0 {
+                    enc.write_all(&vec![0u8; pad]).unwrap();
+                }
+                enc.write_all(&hdr(&format!("{guid}/pathname"), p.len())).unwrap();
+                enc.write_all(p.as_bytes()).unwrap();
+                let pad = (512 - (p.len() % 512)) % 512;
+                if pad > 0 {
+                    enc.write_all(&vec![0u8; pad]).unwrap();
+                }
+            }
+            enc.write_all(&[0u8; 1024]).unwrap();
+            enc.finish().unwrap()
+        }
+
+        std::env::set_var("ASSETVAULT_NO_ENRICH", "1");
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("Lib");
+        let forest = root.join("Environments/ForestBundle");
+        let river = root.join("Environments/RiverShaderPack");
+        fs::create_dir_all(&forest).unwrap();
+        fs::create_dir_all(&river).unwrap();
+
+        fs::write(
+            forest.join("Forest.unitypackage"),
+            build_pkg(&[
+                ("1111aaaa2222bbbb3333cccc4444dddd", "Assets/Forest/Models/Oak.fbx", b"fbx"),
+                ("2222aaaa2222bbbb3333cccc4444dddd", "Assets/Forest/Shaders/Leaves.shadergraph", b"{\"m_Name\":\"Leaves\"}"),
+                ("3333aaaa2222bbbb3333cccc4444dddd", "Assets/Forest/README.md", b"URP stylized forest kit"),
+            ]),
+        )
+        .unwrap();
+        fs::write(river.join("preview.png"), b"png").unwrap();
+        fs::write(river.join("Water.shader"), b"Shader \"Custom/Water\" {}").unwrap();
+
+        let state = Arc::new(AppState::new(dir.path().join("data")));
+        state.add_library(&root.to_string_lossy());
+        let base = spawn(Arc::clone(&state)).await;
+        let client = reqwest::Client::new();
+
+        let rebuild: Value = client
+            .post(format!("{base}/api/ai/rebuild"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(rebuild["ok"], true);
+        assert_eq!(rebuild["overview"]["stats"]["assets"], 2);
+
+        let search: Value = client
+            .get(format!("{base}/api/ai/search"))
+            .query(&[("q", "oak"), ("kind", "mesh")])
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(search["ok"], true);
+        assert_eq!(search["total"], 1);
+        let forest_node = search["assets"][0]["nodeId"].as_str().unwrap().to_string();
+
+        let files: Value = client
+            .get(format!("{base}/api/ai/files"))
+            .query(&[("id", &forest_node)])
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(files["ok"], true);
+        assert_eq!(files["source"], "unitypackage");
+        assert_eq!(files["fileCount"], 3);
+
+        let read_res: Value = client
+            .get(format!("{base}/api/ai/read"))
+            .query(&[("id", forest_node.as_str()), ("file", "Assets/Forest/README.md")])
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(read_res["ok"], true);
+        assert_eq!(read_res["source"], "unitypackage");
+        assert!(read_res["content"].as_str().unwrap().contains("URP stylized forest kit"));
+
+        let trav: Value = client
+            .get(format!("{base}/api/ai/traverse"))
+            .query(&[("id", forest_node.as_str()), ("depth", "2")])
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(trav["ok"], true);
+        assert!(trav["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n["id"] == "pipeline:URP"));
+
+        let cfg: Value = client
+            .get(format!("{base}/api/ai/mcp-config"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(cfg["ok"], true);
+        assert!(cfg["httpUrl"].as_str().unwrap().ends_with("/mcp"));
     }
 }

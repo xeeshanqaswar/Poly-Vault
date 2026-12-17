@@ -278,7 +278,7 @@ fn classify_importables(files: &[ScanFile], exclude: Option<&Path>) -> Vec<Impor
         .collect()
 }
 
-fn kind_of_ext(ext: &str) -> String {
+pub fn kind_of_ext(ext: &str) -> String {
     if ext == ".unitypackage" {
         return "unitypackage".into();
     }

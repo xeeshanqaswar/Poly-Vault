@@ -2156,6 +2156,175 @@ body.resizing * {
   border-color: var(--pv-border-strong);
 }
 
+/* ---------------- Knowledge Graph & Inspector Tabs ---------------- */
+
+.view-head-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.seg-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius-md);
+  background: var(--pv-surface-sunken);
+  border: 1px solid var(--pv-border-subtle);
+}
+
+.seg-btn {
+  height: 24px;
+  padding: 0 9px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--pv-text-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.seg-btn:hover {
+  color: var(--pv-text-primary);
+}
+
+.seg-btn.active {
+  background: var(--pv-surface-active);
+  color: var(--pv-text-primary);
+}
+
+.graph-wrap {
+  flex: 1 1 auto;
+  overflow: auto;
+  padding: 16px;
+}
+
+.graph-canvas {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  height: 100%;
+}
+
+.graph-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px;
+  border-radius: var(--radius-md);
+  background: var(--pv-surface-card);
+  border: 1px solid var(--pv-border-subtle);
+}
+
+.graph-toolbar-label {
+  font-size: 12px;
+  color: var(--pv-text-secondary);
+}
+
+.graph-svg-host {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 220px;
+  padding: 8px;
+  border-radius: var(--radius-lg);
+  background: var(--pv-surface-sunken);
+  border: 1px solid var(--pv-border-subtle);
+  color: var(--pv-text-muted);
+  font-size: 12px;
+}
+
+.graph-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+.graph-node {
+  cursor: pointer;
+}
+
+.inspector-files-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 280px;
+  overflow-y: auto;
+  margin-top: 8px;
+}
+
+.inspector-file-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--pv-surface-sunken);
+  border: 1px solid var(--pv-border-subtle);
+  font-size: 11.5px;
+}
+
+.inspector-file-row.readable {
+  cursor: pointer;
+}
+
+.inspector-file-row.readable:hover {
+  background: var(--pv-surface-hover);
+  border-color: var(--pv-border-strong);
+}
+
+.inspector-file-rel {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--pv-text-secondary);
+}
+
+.inspector-file-code {
+  margin-top: 10px;
+  padding: 10px;
+  max-height: 260px;
+  overflow: auto;
+  border-radius: var(--radius-md);
+  background: var(--pv-surface-sunken);
+  border: 1px solid var(--pv-border-subtle);
+  color: var(--pv-text-primary);
+  font-size: 11px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.inspector-graph-box {
+  margin-top: 10px;
+}
+
+.related-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.related-pill {
+  padding: 4px 10px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--pv-border-subtle);
+  background: var(--pv-surface-card);
+  color: var(--pv-text-primary);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.related-pill:hover {
+  background: var(--pv-surface-hover);
+  border-color: var(--pv-accent-border);
+}
+
 /* ---------------- 9. Scrollbars ---------------- */
 
 ::-webkit-scrollbar {

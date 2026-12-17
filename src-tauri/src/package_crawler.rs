@@ -842,6 +842,95 @@ pub fn crawl_unitypackage(library_root: &Path, pkg_path: &Path) -> PackageCacheE
     }
 }
 
+/// Streams a single text/manifest/script file from inside a `.unitypackage`
+/// without extracting the archive to disk. Returns `(size_bytes, truncated, content)`.
+pub fn read_unitypackage_text_file(
+    pkg_path: &Path,
+    target_internal_path: &str,
+    max_bytes: usize,
+) -> Result<(u64, bool, String), (u16, String)> {
+    let clean_target = target_internal_path
+        .replace('\\', "/")
+        .trim_start_matches("./")
+        .trim_matches('/')
+        .to_string();
+    if clean_target.is_empty() {
+        return Err((400, "missing file path".to_string()));
+    }
+
+    let mut matched_guid: Option<String> = None;
+    let mut matched_size: u64 = 0;
+
+    let pass1 = walk_tar_entries(pkg_path, |entry_name, size, entry_reader| {
+        let Some((guid, leaf)) = split_unitypackage_entry(entry_name) else {
+            return Ok(false);
+        };
+        if leaf == "pathname" && size <= MAX_PATHNAME_BYTES {
+            let mut buf = Vec::with_capacity(size as usize);
+            entry_reader.read_to_end(&mut buf)?;
+            if let Some(asset_path) = parse_pathname_payload(&buf) {
+                if asset_path.eq_ignore_ascii_case(&clean_target) {
+                    matched_guid = Some(guid);
+                }
+            }
+            return Ok(true);
+        }
+        Ok(false)
+    });
+
+    if let Err(err) = pass1 {
+        return Err((500, format!("failed to inspect unitypackage: {err}")));
+    }
+
+    let Some(target_guid) = matched_guid else {
+        return Err((404, "file not found in unitypackage".to_string()));
+    };
+
+    let mut payload_buf: Option<Vec<u8>> = None;
+    let pass2 = walk_tar_entries(pkg_path, |entry_name, size, entry_reader| {
+        let Some((guid, leaf)) = split_unitypackage_entry(entry_name) else {
+            return Ok(false);
+        };
+        if guid != target_guid || leaf != "asset" {
+            return Ok(false);
+        }
+        matched_size = size;
+        let to_read = (size as usize).min(max_bytes);
+        let mut buf = vec![0u8; to_read];
+        let mut filled = 0usize;
+        while filled < to_read {
+            match entry_reader.read(&mut buf[filled..]) {
+                Ok(0) => break,
+                Ok(n) => filled += n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        buf.truncate(filled);
+        payload_buf = Some(buf);
+        Ok(true)
+    });
+
+    if let Err(err) = pass2 {
+        return Err((500, format!("failed to read unitypackage entry: {err}")));
+    }
+
+    let Some(buf) = payload_buf else {
+        return Err((404, "asset payload missing in unitypackage".to_string()));
+    };
+
+    let sample_len = buf.len().min(4096);
+    if buf[..sample_len].contains(&0u8) {
+        return Err((415, "binary file cannot be read as text".to_string()));
+    }
+
+    Ok((
+        matched_size,
+        matched_size as usize > max_bytes,
+        String::from_utf8_lossy(&buf).to_string(),
+    ))
+}
+
 pub fn crawl_folder_manifest(
     library_root: &Path,
     folder_path: &Path,

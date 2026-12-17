@@ -19,6 +19,8 @@ const state = {
   online: false,
   unityUp: false,
   theme: null,
+  centerMode: 'grid',    // 'grid' | 'graph'
+  inspectorTab: 'info',  // 'info' | 'files' | 'graph'
   agentData: { agents: [], exports: [], mcp: null },
 };
 
@@ -578,7 +580,10 @@ function assetsFiltered(includeTags) {
         const nameHit = a.name.toLowerCase().includes(q);
         const tagHit = (a.tags || []).some((t) => t.includes(q));
         const descHit = (state.metaData[a.folder] || '').toLowerCase().includes(q);
-        if (!nameHit && !tagHit && !descHit) continue;
+        const kindHit = (a.containedKinds || []).some((k) => k.toLowerCase().includes(q));
+        const pipeHit = (a.renderPipelines || []).some((p) => p.toLowerCase().includes(q));
+        const pkgDescHit = ((a.packageSummary && a.packageSummary.readmeExcerpt) || '').toLowerCase().includes(q);
+        if (!nameHit && !tagHit && !descHit && !kindHit && !pipeHit && !pkgDescHit) continue;
       }
 
       base.push(decorated);
@@ -590,10 +595,29 @@ function assetsFiltered(includeTags) {
 
 // ---------- render ----------
 
+function setCenterMode(mode) {
+  state.centerMode = mode === 'graph' ? 'graph' : 'grid';
+  document.querySelectorAll('#mode-grid, #mode-graph').forEach((btn) => {
+    const active = btn.dataset.mode === state.centerMode;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-selected', String(active));
+  });
+  renderMainPane();
+}
+
+function renderMainPane() {
+  const gridWrap = $('#grid-wrap');
+  const graphWrap = $('#graph-wrap');
+  if (gridWrap) gridWrap.classList.toggle('hidden', state.centerMode === 'graph');
+  if (graphWrap) graphWrap.classList.toggle('hidden', state.centerMode !== 'graph');
+  if (state.centerMode === 'graph') renderGraphView();
+  else renderGrid();
+}
+
 function refresh() {
   renderSidebar();
   renderViewHead();
-  renderGrid();
+  renderMainPane();
   renderDetail();
 }
 
@@ -601,7 +625,7 @@ function renderAll() {
   window.__pvRenders = (window.__pvRenders || 0) + 1; // dev/diag metric
   renderSidebar();
   renderViewHead();
-  renderGrid();
+  renderMainPane();
   renderDetail();
 }
 
@@ -1108,6 +1132,186 @@ function renderGrid() {
   }
 }
 
+function currentGraphRootId() {
+  const target = detailTarget();
+  if (target) {
+    if (target.kind === 'asset') return `asset:${target.asset.id}`;
+    if (target.kind === 'container') return `dir:${target.scan.id}:${target.node.rel}`;
+    if (target.kind === 'library') return `lib:${target.scan.id}`;
+  }
+  if (state.activeNode) return `dir:${state.activeNode.libId}:${state.activeNode.rel}`;
+  if (state.activeLibId) return `lib:${state.activeLibId}`;
+  return state.libraries.length ? `lib:${state.libraries[0].id}` : null;
+}
+
+function handleGraphNodeClick(node) {
+  if (!node || !node.id) return;
+  if (node.type === 'asset' && node.assetId) {
+    state.selectedAssetId = node.assetId;
+    state.detail = { kind: 'asset', assetId: node.assetId };
+    refresh();
+    return;
+  }
+  if (node.type === 'container' && node.libId && node.rel) {
+    state.activeLibId = node.libId;
+    state.activeNode = { libId: node.libId, rel: node.rel };
+    state.selectedAssetId = null;
+    state.detail = { kind: 'container', libId: node.libId, rel: node.rel };
+    refresh();
+    return;
+  }
+  if (node.type === 'library' && node.libId) {
+    state.activeLibId = node.libId;
+    state.activeNode = null;
+    state.selectedAssetId = null;
+    state.detail = { kind: 'library', libId: node.libId };
+    refresh();
+    return;
+  }
+  if (node.type === 'tag' && node.name) {
+    state.activeTags.clear();
+    state.activeTags.add(node.name);
+    setCenterMode('grid');
+    refresh();
+  }
+}
+
+function buildRadialGraphSvg(traversal, { width = 620, height = 380, maxRing = 12 } = {}) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
+  svg.setAttribute('class', 'graph-svg');
+
+  const rootId = traversal.root;
+  const nodes = traversal.nodes || [];
+  const rootNode = nodes.find((n) => n.id === rootId) || nodes[0];
+  if (!rootNode) return svg;
+
+  const others = nodes.filter((n) => n.id !== rootNode.id).slice(0, maxRing);
+  const cx = width / 2;
+  const cy = height / 2;
+  const rx = Math.min(width * 0.36, 220);
+  const ry = Math.min(height * 0.36, 140);
+
+  const pos = new Map();
+  pos.set(rootNode.id, { x: cx, y: cy });
+  others.forEach((n, idx) => {
+    const angle = (idx / Math.max(1, others.length)) * Math.PI * 2 - Math.PI / 2;
+    pos.set(n.id, { x: cx + Math.cos(angle) * rx, y: cy + Math.sin(angle) * ry });
+  });
+
+  const colorOf = (type) => {
+    if (type === 'asset') return '#E8793B';
+    if (type === 'tag') return '#38BDF8';
+    if (type === 'kind') return '#60A5FA';
+    if (type === 'pipeline') return '#FBBF24';
+    if (type === 'category' || type === 'container') return '#A78BFA';
+    return '#38B26D';
+  };
+
+  for (const e of traversal.edges || []) {
+    const a = pos.get(e.from);
+    const b = pos.get(e.to);
+    if (!a || !b) continue;
+    const line = document.createElementNS(ns, 'line');
+    line.setAttribute('x1', a.x.toFixed(1));
+    line.setAttribute('y1', a.y.toFixed(1));
+    line.setAttribute('x2', b.x.toFixed(1));
+    line.setAttribute('y2', b.y.toFixed(1));
+    line.setAttribute('stroke', e.type === 'RELATED_TO' ? '#38B26D' : '#E8793B');
+    line.setAttribute('stroke-opacity', e.type === 'RELATED_TO' ? '0.65' : '0.45');
+    line.setAttribute('stroke-width', e.type === 'RELATED_TO' ? '2' : '1.4');
+    svg.appendChild(line);
+  }
+
+  const drawNode = (n, isRoot) => {
+    const p = pos.get(n.id);
+    if (!p) return;
+    const g = document.createElementNS(ns, 'g');
+    g.setAttribute('class', 'graph-node');
+
+    const label = String(n.name || n.id).slice(0, isRoot ? 20 : 15);
+    const bw = Math.max(88, label.length * 7.2 + 22);
+    const bh = isRoot ? 38 : 28;
+    const rect = document.createElementNS(ns, 'rect');
+    rect.setAttribute('x', (p.x - bw / 2).toFixed(1));
+    rect.setAttribute('y', (p.y - bh / 2).toFixed(1));
+    rect.setAttribute('width', bw.toFixed(1));
+    rect.setAttribute('height', String(bh));
+    rect.setAttribute('rx', '8');
+    rect.setAttribute('fill', isRoot ? '#29313D' : '#202630');
+    rect.setAttribute('stroke', colorOf(n.type));
+    rect.setAttribute('stroke-width', isRoot ? '2.2' : '1.3');
+
+    const txt = document.createElementNS(ns, 'text');
+    txt.setAttribute('x', p.x.toFixed(1));
+    txt.setAttribute('y', (p.y + (isRoot ? -2 : 4)).toFixed(1));
+    txt.setAttribute('text-anchor', 'middle');
+    txt.setAttribute('fill', '#F0F2F5');
+    txt.setAttribute('font-size', isRoot ? '12' : '11');
+    txt.setAttribute('font-weight', isRoot ? '600' : '500');
+    txt.textContent = label;
+    g.append(rect, txt);
+
+    if (isRoot) {
+      const sub = document.createElementNS(ns, 'text');
+      sub.setAttribute('x', p.x.toFixed(1));
+      sub.setAttribute('y', (p.y + 12).toFixed(1));
+      sub.setAttribute('text-anchor', 'middle');
+      sub.setAttribute('fill', '#A6B2C0');
+      sub.setAttribute('font-size', '9.5');
+      sub.textContent = String(n.type || '');
+      g.appendChild(sub);
+    }
+
+    g.addEventListener('click', () => handleGraphNodeClick(n));
+    svg.appendChild(g);
+  };
+
+  others.forEach((n) => drawNode(n, false));
+  drawNode(rootNode, true);
+  return svg;
+}
+
+async function renderGraphView() {
+  const host = $('#graph-canvas');
+  if (!host) return;
+  host.innerHTML = '';
+
+  const rootId = currentGraphRootId();
+  if (!rootId || !state.serverUrl) {
+    host.appendChild(el('div', 'empty-state-card', 'Add a library or select an asset to explore the Knowledge Graph.'));
+    return;
+  }
+
+  const bar = el('div', 'graph-toolbar');
+  bar.appendChild(el('span', 'graph-toolbar-label', `Neighborhood of ${rootId}`));
+  const rebuildBtn = el('button', 'toolbar-btn', 'Rebuild Graph');
+  rebuildBtn.addEventListener('click', async () => {
+    rebuildBtn.disabled = true;
+    await fetch(`${state.serverUrl}/api/ai/rebuild`, { method: 'POST' });
+    renderGraphView();
+  });
+  bar.appendChild(rebuildBtn);
+  host.appendChild(bar);
+
+  const svgHost = el('div', 'graph-svg-host', 'Loading graph\u2026');
+  host.appendChild(svgHost);
+
+  try {
+    const res = await fetch(`${state.serverUrl}/api/ai/traverse?id=${encodeURIComponent(rootId)}&depth=2&limit=18`);
+    const json = await res.json();
+    svgHost.innerHTML = '';
+    if (!json.ok) {
+      svgHost.textContent = json.error || 'Node not indexed yet.';
+      return;
+    }
+    svgHost.appendChild(buildRadialGraphSvg(json, { width: 680, height: 420, maxRing: 14 }));
+  } catch (_) {
+    svgHost.textContent = 'Bridge unavailable.';
+  }
+}
+
 // ---------- detail ----------
 
 function detailTarget() {
@@ -1135,23 +1339,138 @@ function detailTarget() {
 function renderDetail() {
   const nobody = $('#detail-nobody');
   const content = $('#detail-content');
+  const tabs = $('#inspector-tabs');
   const target = detailTarget();
 
   if (!target) {
     nobody.style.display = 'block';
     content.classList.add('hidden');
+    if (tabs) tabs.classList.add('hidden');
     $('#detail-title').textContent = 'Details';
     return;
   }
   nobody.style.display = 'none';
   content.classList.remove('hidden');
+  if (tabs) {
+    tabs.classList.remove('hidden');
+    tabs.querySelectorAll('.seg-btn').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.itab === state.inspectorTab);
+    });
+  }
   $('#detail-title').textContent = target.label;
   content.dataset.view = target.kind;
   content.innerHTML = '';
 
+  if (state.inspectorTab === 'files') {
+    renderInspectorFilesTab(content, target);
+    return;
+  }
+  if (state.inspectorTab === 'graph') {
+    renderInspectorGraphTab(content, target);
+    return;
+  }
+
   if (target.kind === 'asset') renderAssetDetail(content, target.asset);
   else if (target.kind === 'container') renderContainerDetail(content, target);
   else renderLibraryDetail(content, target);
+}
+
+async function renderInspectorFilesTab(content, target) {
+  if (target.kind !== 'asset') {
+    content.appendChild(el('div', 'empty-hint', 'Select an asset to inspect its files and package contents.'));
+    return;
+  }
+  const asset = target.asset;
+  content.appendChild(el('h2', '', asset.name));
+  content.appendChild(el('div', 'sub', 'Safe file inspection via Poly Vault (supports folders and .unitypackage contents)'));
+
+  const listWrap = el('div', 'inspector-files-list', 'Loading files\u2026');
+  const previewWrap = el('div');
+  content.append(listWrap, previewWrap);
+
+  try {
+    const res = await fetch(`${state.serverUrl}/api/ai/files?id=${encodeURIComponent(asset.id)}`);
+    const json = await res.json();
+    listWrap.innerHTML = '';
+    if (!json.ok || !(json.files || []).length) {
+      listWrap.textContent = 'No files found.';
+      return;
+    }
+    for (const f of json.files.slice(0, 200)) {
+      const row = el('div', 'inspector-file-row' + (f.readable ? ' readable' : ''));
+      row.appendChild(el('span', 'inspector-file-rel', f.rel));
+      row.appendChild(el('span', 'kind-pill', f.readable ? 'READ' : (f.kind || 'file')));
+      if (f.readable) {
+        row.addEventListener('click', async () => {
+          previewWrap.innerHTML = '';
+          const pre = el('pre', 'inspector-file-code', 'Loading\u2026');
+          previewWrap.appendChild(pre);
+          const r = await fetch(`${state.serverUrl}/api/ai/read?id=${encodeURIComponent(asset.id)}&file=${encodeURIComponent(f.rel)}`);
+          const fj = await r.json();
+          pre.textContent = fj.ok ? fj.content : (fj.error || 'Could not read file');
+        });
+      }
+      listWrap.appendChild(row);
+    }
+  } catch (_) {
+    listWrap.textContent = 'Failed to load file listing.';
+  }
+}
+
+async function renderInspectorGraphTab(content, target) {
+  const nodeId = target.kind === 'asset'
+    ? `asset:${target.asset.id}`
+    : target.kind === 'container'
+      ? `dir:${target.scan.id}:${target.node.rel}`
+      : `lib:${target.scan.id}`;
+  const title = target.kind === 'asset' ? target.asset.name : target.kind === 'container' ? target.node.name : target.scan.name;
+  content.appendChild(el('h2', '', title));
+
+  const copyBtn = el('button', 'toolbar-btn', `Copy MCP ID (${nodeId})`);
+  copyBtn.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(nodeId);
+      copyBtn.textContent = 'Copied!';
+      setTimeout(() => { copyBtn.textContent = `Copy MCP ID (${nodeId})`; }, 1500);
+    } catch (_) {}
+  });
+  content.appendChild(copyBtn);
+
+  const svgBox = el('div', 'graph-svg-host inspector-graph-box', 'Loading neighborhood graph\u2026');
+  content.appendChild(svgBox);
+
+  const relatedHost = el('div', 'related-list');
+  content.appendChild(relatedHost);
+
+  try {
+    const travRes = await fetch(`${state.serverUrl}/api/ai/traverse?id=${encodeURIComponent(nodeId)}&depth=1&limit=10`);
+    const trav = await travRes.json();
+    svgBox.innerHTML = '';
+    if (trav.ok) {
+      svgBox.appendChild(buildRadialGraphSvg(trav, { width: 320, height: 210, maxRing: 8 }));
+    } else {
+      svgBox.textContent = trav.error || 'Not indexed yet';
+    }
+
+    if (target.kind === 'asset') {
+      const relRes = await fetch(`${state.serverUrl}/api/ai/related?id=${encodeURIComponent(nodeId)}&limit=6`);
+      const relJson = await relRes.json();
+      if (relJson.ok && (relJson.related || []).length) {
+        relatedHost.appendChild(el('div', 'detail-section-title', 'Related assets'));
+        for (const r of relJson.related) {
+          const pill = el('button', 'related-pill', r.name);
+          pill.addEventListener('click', () => {
+            state.selectedAssetId = r.assetId;
+            state.detail = { kind: 'asset', assetId: r.assetId };
+            refresh();
+          });
+          relatedHost.appendChild(pill);
+        }
+      }
+    }
+  } catch (_) {
+    svgBox.textContent = 'Knowledge graph unavailable.';
+  }
 }
 
 function buildMetaGrid(rows) {
@@ -1474,6 +1793,18 @@ function renderAssetDetail(content, asset) {
     content.appendChild(el('div', 'detail-section-title', 'Detected types'));
     const pills = el('div', 'kind-pills');
     for (const k of asset.kinds) pills.appendChild(el('span', 'kind-pill', k));
+    content.appendChild(pills);
+  }
+
+  if ((asset.containedKinds && asset.containedKinds.length) || (asset.renderPipelines && asset.renderPipelines.length)) {
+    content.appendChild(el('div', 'detail-section-title', 'Package contents'));
+    const pills = el('div', 'kind-pills');
+    for (const p of asset.renderPipelines || []) pills.appendChild(el('span', 'kind-pill', p));
+    const counts = asset.containedKindCounts || {};
+    for (const k of asset.containedKinds || []) {
+      const c = counts[k];
+      pills.appendChild(el('span', 'kind-pill', c ? `${k} \u00D7${c}` : k));
+    }
     content.appendChild(pills);
   }
 
@@ -1839,6 +2170,16 @@ function bindUi() {
     btnSidebarAddLib.insertBefore(iconSpan('plus', 'btn-icon'), btnSidebarAddLib.firstChild);
     btnSidebarAddLib.addEventListener('click', () => $('#btn-add-library').click());
   }
+
+  document.querySelectorAll('#mode-grid, #mode-graph').forEach((btn) => {
+    btn.addEventListener('click', () => setCenterMode(btn.dataset.mode));
+  });
+  document.querySelectorAll('#inspector-tabs .seg-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.inspectorTab = btn.dataset.itab || 'info';
+      renderDetail();
+    });
+  });
 
   const grid = $('#grid');
   grid.addEventListener('keydown', (e) => {

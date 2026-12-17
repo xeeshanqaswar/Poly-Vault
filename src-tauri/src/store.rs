@@ -121,6 +121,13 @@ pub fn seed_exports() -> Map<String, Value> {
         .unwrap_or_default()
 }
 
+pub fn seed_knowledge() -> Map<String, Value> {
+    serde_json::json!({ "knowledge": null })
+        .as_object()
+        .cloned()
+        .unwrap_or_default()
+}
+
 pub fn system_time_iso(time: SystemTime) -> Option<String> {
     let since_epoch = time.duration_since(UNIX_EPOCH).ok()?;
     let dt = chrono::DateTime::from_timestamp(

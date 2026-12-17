@@ -77,13 +77,22 @@
         <div id="view-head">
           <div class="view-head-bar">
             <div id="breadcrumb" class="breadcrumb"></div>
-            <button id="btn-toggle-inspector" class="inspector-toggle-btn" title="Toggle Inspector" aria-label="Toggle Inspector"></button>
+            <div class="view-head-controls">
+              <div class="seg-group" role="tablist" aria-label="Workspace mode">
+                <button id="mode-grid" class="seg-btn active" data-mode="grid" role="tab" aria-selected="true">Assets</button>
+                <button id="mode-graph" class="seg-btn" data-mode="graph" role="tab" aria-selected="false">Graph</button>
+              </div>
+              <button id="btn-toggle-inspector" class="inspector-toggle-btn" title="Toggle Inspector" aria-label="Toggle Inspector"></button>
+            </div>
           </div>
           <div id="tag-filter" class="tag-filter"></div>
         </div>
         <div id="grid-wrap">
           <div id="grid" class="grid"></div>
           <div id="empty-state" class="empty-state"></div>
+        </div>
+        <div id="graph-wrap" class="graph-wrap hidden">
+          <div id="graph-canvas" class="graph-canvas"></div>
         </div>
       </main>
 
@@ -92,6 +101,11 @@
       <aside id="detail" class="detail">
         <div class="detail-header-row">
           <div id="detail-title" class="panel-title">Details</div>
+          <div id="inspector-tabs" class="seg-group inspector-tabs hidden" role="tablist" aria-label="Inspector view">
+            <button class="seg-btn active" data-itab="info">Info</button>
+            <button class="seg-btn" data-itab="files">Files</button>
+            <button class="seg-btn" data-itab="graph">Graph</button>
+          </div>
           <button id="btn-collapse-detail" class="collapse-detail-btn" title="Collapse Details" aria-label="Collapse Details"></button>
         </div>
         <div id="detail-nobody" class="empty-hint">Select a library, folder, or asset to see details.</div>

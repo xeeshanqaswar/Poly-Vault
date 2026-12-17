@@ -1,10 +1,12 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
+use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use serde_json::{json, Value};
 
+use crate::knowledge_graph::{read_asset_file_safe, SAFE_TEXT_EXTENSIONS};
 use crate::library::{Asset, LibraryScan};
 use crate::package_crawler::is_unity_kind_ext;
 use crate::paths;
@@ -200,6 +202,7 @@ fn collect_sources(asset: &Asset) -> Vec<(PathBuf, String)> {
 
 fn asset_summary(asset: &Asset, library: &LibraryScan) -> Value {
     let mut out = json!({
+        "nodeId": format!("asset:{}", asset.id),
         "assetId": asset.id,
         "name": asset.name,
         "libraryId": asset.library_id,
@@ -640,6 +643,85 @@ pub fn tools_json() -> Vec<Value> {
                 "additionalProperties": false
             }
         }),
+        json!({
+            "name": "poly_vault_overview",
+            "description": "Return a compact Knowledge Graph overview (libraries, top categories, top tags, kinds, node/edge stats).",
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+        }),
+        json!({
+            "name": "poly_vault_browse_dir",
+            "description": "Browse a virtual library directory from the cached knowledge graph (subfolders and assets) without requiring OS filesystem permissions.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "libraryId": { "type": "string", "description": "Omit to list all registered libraries." },
+                    "rel": { "type": "string", "description": "Relative subfolder path inside the library (e.g. \"3d/Props\")." }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "poly_vault_traverse",
+            "description": "Traverse the asset knowledge graph (BFS neighborhood) starting from any node ID (lib:..., dir:..., asset:..., tag:..., kind:..., cat:..., pipeline:...).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["nodeId"],
+                "properties": {
+                    "nodeId": { "type": "string" },
+                    "depth": { "type": "integer", "minimum": 1, "maximum": 4 },
+                    "edgeTypes": { "type": "array", "items": { "type": "string" } },
+                    "direction": { "type": "string", "enum": ["both", "out", "in"] },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 200 }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "poly_vault_related_assets",
+            "description": "Find assets related to a given asset in the knowledge graph via shared tags, contained kinds, render pipelines, category, and naming tokens.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["assetId"],
+                "properties": {
+                    "assetId": { "type": "string" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 50 }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "poly_vault_find_path",
+            "description": "Find the shortest knowledge-graph path between two nodes (e.g. two assets or a tag and a category).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["fromId", "toId"],
+                "properties": {
+                    "fromId": { "type": "string" },
+                    "toId": { "type": "string" },
+                    "maxDepth": { "type": "integer", "minimum": 1, "maximum": 10 }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "poly_vault_read_asset_file",
+            "description": "Read a safe text/code/config file (.cs, .shader, .shadergraph, .json, .md, .txt, .mat, etc.) inside an unpacked asset folder OR inside a crawled .unitypackage archive without OS folder permissions.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["assetId", "relFile"],
+                "properties": {
+                    "assetId": { "type": "string" },
+                    "relFile": { "type": "string" },
+                    "maxBytes": { "type": "integer", "minimum": 1024, "maximum": 262144 }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "poly_vault_rebuild_graph",
+            "description": "Crawl any uncached packages, perform a fresh scan of all registered Poly Vault libraries, and rebuild the cached knowledge graph.",
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+        }),
     ]
 }
 
@@ -1046,11 +1128,21 @@ fn call_tool(state: &AppState, name: &str, args: &Value, session: &AgentSession)
                     true
                 })
                 .map(|(p, name, kind, ext)| {
+                    let dot_ext = if ext.is_empty() {
+                        String::new()
+                    } else {
+                        format!(".{ext}")
+                    };
+                    let readable = SAFE_TEXT_EXTENSIONS.contains(&dot_ext.as_str())
+                        || name.eq_ignore_ascii_case("readme")
+                        || dot_ext == ".shadergraph";
                     json!({
                         "path": p,
+                        "rel": p,
                         "name": name,
                         "kind": kind,
                         "ext": ext,
+                        "readable": readable,
                     })
                 })
                 .collect();
@@ -1078,6 +1170,94 @@ fn call_tool(state: &AppState, name: &str, args: &Value, session: &AgentSession)
             Ok(json!({
                 "exports": exports.into_iter().take(limit).collect::<Vec<Value>>(),
             }))
+        }
+
+        "poly_vault_overview" => {
+            state.crawl_missing_packages();
+            let idx = state.knowledge_index();
+            Ok(json!({ "ok": true, "overview": idx.overview() }))
+        }
+
+        "poly_vault_browse_dir" => {
+            let library_id = arg_str(args, "libraryId").filter(|s| !s.is_empty());
+            let rel = arg_str(args, "rel").unwrap_or("");
+            let idx = state.knowledge_index();
+            idx.list_directory(library_id, rel)
+                .ok_or_else(|| AgentError::coded("directory not found", "not_found"))
+        }
+
+        "poly_vault_traverse" => {
+            let node_id = arg_str(args, "nodeId")
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| AgentError::new("nodeId is required"))?;
+            let depth = args.get("depth").and_then(Value::as_u64).map(|v| v as usize);
+            let limit = args.get("limit").and_then(Value::as_u64).map(|v| v as usize);
+            let direction = arg_str(args, "direction").unwrap_or("both");
+            let edge_types: Vec<String> = args
+                .get("edgeTypes")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let edge_slice = if edge_types.is_empty() {
+                None
+            } else {
+                Some(edge_types.as_slice())
+            };
+            let idx = state.knowledge_index();
+            idx.traverse(node_id, depth, edge_slice, direction, limit)
+                .ok_or_else(|| AgentError::coded("node not found", "not_found"))
+        }
+
+        "poly_vault_related_assets" => {
+            let asset_id = arg_str(args, "assetId")
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| AgentError::new("assetId is required"))?;
+            let limit = args.get("limit").and_then(Value::as_u64).map(|v| v as usize);
+            let idx = state.knowledge_index();
+            idx.related(asset_id, limit)
+                .ok_or_else(|| AgentError::coded("asset not found", "not_found"))
+        }
+
+        "poly_vault_find_path" => {
+            let from_id = arg_str(args, "fromId")
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| AgentError::new("fromId is required"))?;
+            let to_id = arg_str(args, "toId")
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| AgentError::new("toId is required"))?;
+            let max_depth = args.get("maxDepth").and_then(Value::as_u64).map(|v| v as usize);
+            let idx = state.knowledge_index();
+            Ok(idx.shortest_path(from_id, to_id, max_depth))
+        }
+
+        "poly_vault_read_asset_file" => {
+            let asset_id = arg_str(args, "assetId")
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| AgentError::new("assetId is required"))?;
+            let rel_file = arg_str(args, "relFile")
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| AgentError::new("relFile is required"))?;
+            let max_bytes = args.get("maxBytes").and_then(Value::as_u64).map(|v| v as usize);
+            state.crawl_missing_packages();
+            let idx = state.knowledge_index();
+            let (code, body) =
+                read_asset_file_safe(idx.resolve_node(asset_id), rel_file, &state.library_paths(), max_bytes);
+            if code != 200 {
+                return Err(AgentError::new(
+                    body.get("error").and_then(Value::as_str).unwrap_or("failed to read file"),
+                ));
+            }
+            Ok(body)
+        }
+
+        "poly_vault_rebuild_graph" => {
+            let idx = state.rebuild_knowledge();
+            Ok(json!({ "ok": true, "overview": idx.overview() }))
         }
 
         _ => Err(AgentError::coded(
@@ -1165,9 +1345,12 @@ fn handle_message(
             &id,
             json!({
                 "protocolVersion": PROTOCOL_VERSION,
-                "capabilities": { "tools": { "listChanged": false } },
+                "capabilities": {
+                    "tools": { "listChanged": false },
+                    "resources": { "subscribe": false, "listChanged": false }
+                },
                 "serverInfo": { "name": "poly-vault", "version": state.version },
-                "instructions": "Poly Vault indexes local 3D/2D asset libraries and crawls .unitypackage manifests. Use poly_vault_list_libraries to see categories/tags, poly_vault_search_assets to find matching packages (including internal package files), poly_vault_get_asset and poly_vault_list_asset_files to verify contents, then poly_vault_export_asset to copy into your project.",
+                "instructions": "Poly Vault indexes local 3D/2D asset libraries, crawls .unitypackage manifests, and exposes a Knowledge Graph. Use poly_vault_overview / poly_vault_list_libraries to see categories/tags, poly_vault_search_assets to find packages (including internal files), poly_vault_browse_dir / poly_vault_traverse / poly_vault_related_assets to explore graph relationships, poly_vault_list_asset_files / poly_vault_read_asset_file to inspect files without OS folder permissions, then poly_vault_export_asset to copy into your project.",
             }),
         );
         return (Some(payload), Some(session_id));
@@ -1226,7 +1409,54 @@ fn handle_message(
 
     if method == "resources/list" {
         return (
-            Some(rpc_result(&id, json!({ "resources": [] }))),
+            Some(rpc_result(
+                &id,
+                json!({
+                    "resources": [
+                        {
+                            "uri": "polyvault://knowledge-graph/overview",
+                            "name": "Poly Vault Knowledge Graph Overview",
+                            "description": "Compact JSON summary of registered libraries, asset counts, tags, and kinds.",
+                            "mimeType": "application/json"
+                        },
+                        {
+                            "uri": "polyvault://knowledge-graph/guide",
+                            "name": "Poly Vault AI Traversal Guide",
+                            "description": "Quick reference for graph node IDs, package crawling, and traversal tools.",
+                            "mimeType": "text/markdown"
+                        }
+                    ]
+                }),
+            )),
+            session_header.map(str::to_string),
+        );
+    }
+
+    if method == "resources/read" {
+        let uri = params.get("uri").and_then(Value::as_str).unwrap_or("");
+        if uri == "polyvault://knowledge-graph/overview" {
+            let ov = state.knowledge_index().overview();
+            let text = serde_json::to_string_pretty(&ov).unwrap_or_else(|_| "{}".into());
+            return (
+                Some(rpc_result(
+                    &id,
+                    json!({ "contents": [{ "uri": uri, "mimeType": "application/json", "text": text }] }),
+                )),
+                session_header.map(str::to_string),
+            );
+        }
+        if uri == "polyvault://knowledge-graph/guide" {
+            let guide = "# Poly Vault Knowledge Graph Guide\n\n- `lib:<libId>` library root\n- `dir:<libId>:<rel>` container directory\n- `asset:<assetId>` asset folder\n- `tag:<tag>`, `kind:<kind>`, `pipeline:<URP|HDRP|Built-in>`, `cat:<category>`\n\nUse `poly_vault_overview` -> `poly_vault_search_assets` / `poly_vault_browse_dir` -> `poly_vault_traverse` / `poly_vault_related_assets` -> `poly_vault_list_asset_files` / `poly_vault_read_asset_file` -> `poly_vault_export_asset`.";
+            return (
+                Some(rpc_result(
+                    &id,
+                    json!({ "contents": [{ "uri": uri, "mimeType": "text/markdown", "text": guide }] }),
+                )),
+                session_header.map(str::to_string),
+            );
+        }
+        return (
+            Some(rpc_error(&id, -32602, format!("resource not found: {uri}"))),
             session_header.map(str::to_string),
         );
     }
@@ -1278,6 +1508,35 @@ pub fn close_session(state: &AppState, session_id: Option<&str>) {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .remove(id);
+}
+
+pub fn serve_stdio(state: &AppState) {
+    let stdin = std::io::stdin();
+    let stdout = std::io::stdout();
+    let mut stdout = stdout.lock();
+    let mut session: Option<String> = None;
+
+    for line in stdin.lock().lines() {
+        let Ok(raw) = line else { break };
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(parsed) = serde_json::from_str::<Value>(trimmed) else {
+            let err = rpc_error(&Value::Null, -32700, "parse error");
+            let _ = writeln!(stdout, "{err}");
+            let _ = stdout.flush();
+            continue;
+        };
+        let (reply, next_session) = handle_rpc(state, &parsed, session.as_deref());
+        if next_session.is_some() {
+            session = next_session;
+        }
+        if let Some(payload) = reply {
+            let _ = writeln!(stdout, "{payload}");
+            let _ = stdout.flush();
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1356,7 +1615,7 @@ mod tests {
             Some(&session),
         );
         let tools = list.unwrap()["result"]["tools"].as_array().unwrap().len();
-        assert_eq!(tools, 6);
+        assert_eq!(tools, 13);
 
         let target = export_dir(&dir);
         let (export, _) = handle_rpc(
@@ -1540,5 +1799,70 @@ mod tests {
             files_sc["files"][0]["path"],
             "Assets/Forest/Shaders/WindFoliage.shadergraph"
         );
+        assert_eq!(files_sc["files"][0]["readable"], true);
+
+        // Read README.md directly from inside the .unitypackage without extracting it
+        let asset_id = get_sc["assetId"].as_str().unwrap().to_string();
+        let node_id = get_sc["nodeId"].as_str().unwrap().to_string();
+        let (read_res, _) = handle_rpc(
+            &state,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "tools/call",
+                "params": {
+                    "name": "poly_vault_read_asset_file",
+                    "arguments": { "assetId": asset_id, "relFile": "Assets/Forest/README.md" }
+                }
+            }),
+            Some(&session),
+        );
+        let read_sc = &read_res.unwrap()["result"]["structuredContent"];
+        assert_eq!(read_sc["source"], "unitypackage");
+        assert!(read_sc["content"].as_str().unwrap().contains("Stylized URP pine forest kit."));
+
+        // Traverse knowledge graph from asset node -> pipeline:URP / kind:shader
+        let (trav_res, _) = handle_rpc(
+            &state,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 6,
+                "method": "tools/call",
+                "params": {
+                    "name": "poly_vault_traverse",
+                    "arguments": { "nodeId": node_id, "depth": 1 }
+                }
+            }),
+            Some(&session),
+        );
+        let trav_sc = &trav_res.unwrap()["result"]["structuredContent"];
+        let trav_nodes = trav_sc["nodes"].as_array().unwrap();
+        assert!(trav_nodes.iter().any(|n| n["id"] == "pipeline:URP"));
+        assert!(trav_nodes.iter().any(|n| n["id"] == "kind:shader"));
+
+        // Verify MCP resources/list and resources/read
+        let (res_list, _) = handle_rpc(
+            &state,
+            &json!({ "jsonrpc": "2.0", "id": 7, "method": "resources/list" }),
+            Some(&session),
+        );
+        assert_eq!(res_list.unwrap()["result"]["resources"].as_array().unwrap().len(), 2);
+
+        let (res_read, _) = handle_rpc(
+            &state,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 8,
+                "method": "resources/read",
+                "params": { "uri": "polyvault://knowledge-graph/overview" }
+            }),
+            Some(&session),
+        );
+        let res_read_json = res_read.unwrap();
+        let ov_text = res_read_json["result"]["contents"][0]["text"]
+            .as_str()
+            .unwrap();
+        assert!(ov_text.contains("\"stats\""));
+        assert!(ov_text.contains("\"assets\": 1"));
     }
 }

@@ -2,6 +2,7 @@ mod autotags;
 mod bridge;
 mod commands;
 mod enrichment;
+mod knowledge_graph;
 mod library;
 mod mcp;
 mod package_crawler;
@@ -24,6 +25,11 @@ pub fn run() {
         if !boot.is_empty() {
             app_state.add_library(&boot);
         }
+    }
+
+    if std::env::args().any(|a| a == "--mcp") {
+        mcp::serve_stdio(&app_state);
+        return;
     }
 
     let bridge_state = Arc::clone(&app_state);

@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -12,6 +12,7 @@ use crate::autotags::{derive_package_tags, derive_tags};
 use crate::enrichment::{
     merge_meta_entry, EnrichItem, EnrichmentState, MAX_TAGS, MIN_GAP_MS, WORKERS,
 };
+use crate::knowledge_graph::{build_graph_data_with_paths, GraphData, KnowledgeIndex, GRAPH_VERSION};
 use crate::library::{scan_all_with_cache, Asset, LibraryEntry, LibraryScan, TreeNode};
 use crate::mcp::{AgentSession, MAX_EXPORTS};
 use crate::package_crawler::{
@@ -19,7 +20,9 @@ use crate::package_crawler::{
     file_fingerprint, load_library_cache, save_library_cache, PackageCacheFile,
 };
 use crate::paths::{hash_string, key, resolve};
-use crate::store::{seed_exports, seed_jobs, seed_libraries, seed_meta, seed_tags, JsonStore};
+use crate::store::{
+    seed_exports, seed_jobs, seed_knowledge, seed_libraries, seed_meta, seed_tags, JsonStore,
+};
 use crate::time::now_iso;
 use crate::unity_store;
 
@@ -55,6 +58,9 @@ pub struct AppState {
     pub tags: Mutex<JsonStore>,
     pub meta: Mutex<JsonStore>,
     pub exports: Mutex<JsonStore>,
+    pub knowledge: Mutex<JsonStore>,
+    pub knowledge_cache: Mutex<Option<Arc<KnowledgeIndex>>>,
+    pub knowledge_dirty: AtomicBool,
     pub agents: Mutex<HashMap<String, AgentSession>>,
     pub package_caches: Mutex<HashMap<String, PackageCacheFile>>,
     pub crawl_lock: Mutex<()>,
@@ -98,6 +104,12 @@ impl AppState {
                 user_data.join("asset-vault-exports.json"),
                 seed_exports(),
             )),
+            knowledge: Mutex::new(JsonStore::open(
+                user_data.join("asset-vault-knowledge.json"),
+                seed_knowledge(),
+            )),
+            knowledge_cache: Mutex::new(None),
+            knowledge_dirty: AtomicBool::new(false),
             agents: Mutex::new(HashMap::new()),
             package_caches: Mutex::new(HashMap::new()),
             crawl_lock: Mutex::new(()),
@@ -200,6 +212,7 @@ impl AppState {
             "addedAt": now_iso(),
         }));
         lock(&self.settings).set("libraries", Value::Array(libs.clone()));
+        self.invalidate_knowledge();
         libs
     }
 
@@ -216,6 +229,7 @@ impl AppState {
             .map(|l| key(&l.path))
             .collect();
         lock(&self.package_caches).retain(|k, _| active_keys.contains(k));
+        self.invalidate_knowledge();
         libs
     }
 
@@ -259,10 +273,14 @@ impl AppState {
         if list.is_empty() {
             all.remove(&k);
             store.set("tags", Value::Object(all));
+            drop(store);
+            self.invalidate_knowledge();
             return Vec::new();
         }
         all.insert(k, json!(list));
         store.set("tags", Value::Object(all));
+        drop(store);
+        self.invalidate_knowledge();
         list
     }
 
@@ -278,6 +296,8 @@ impl AppState {
             }
         }
         store.set("tags", Value::Object(all));
+        drop(store);
+        self.invalidate_knowledge();
         entries.len()
     }
 
@@ -288,6 +308,8 @@ impl AppState {
         let merged = merge_meta_entry(all.get(&k), &entry);
         all.insert(k, merged.clone());
         store.set("meta", Value::Object(all));
+        drop(store);
+        self.invalidate_knowledge();
         merged
     }
 
@@ -298,11 +320,75 @@ impl AppState {
         if description.is_empty() {
             all.remove(&k);
             store.set("meta", Value::Object(all));
+            drop(store);
+            self.invalidate_knowledge();
             return String::new();
         }
         all.insert(k, json!({ "description": description }));
         store.set("meta", Value::Object(all));
+        drop(store);
+        self.invalidate_knowledge();
         description.to_string()
+    }
+
+    pub fn invalidate_knowledge(&self) {
+        self.knowledge_dirty.store(true, Ordering::SeqCst);
+    }
+
+    fn current_lib_signature(&self) -> String {
+        self.libraries()
+            .iter()
+            .map(|l| format!("{}:{}", l.id, key(&l.path)))
+            .collect::<Vec<_>>()
+            .join("|")
+    }
+
+    pub fn update_knowledge_from_scans(&self, scans: &[LibraryScan]) -> Arc<KnowledgeIndex> {
+        let mut internal_paths_by_asset: HashMap<String, Vec<String>> = HashMap::new();
+        for scan in scans {
+            for asset in &scan.assets {
+                let paths = self.internal_paths_for_asset(&scan.path, asset);
+                if !paths.is_empty() {
+                    internal_paths_by_asset.insert(asset.id.clone(), paths);
+                }
+            }
+        }
+        let data = build_graph_data_with_paths(scans, &internal_paths_by_asset);
+        if let Ok(val) = serde_json::to_value(&data) {
+            lock(&self.knowledge).set("knowledge", val);
+        }
+        let idx = Arc::new(KnowledgeIndex::from_data(data));
+        *lock(&self.knowledge_cache) = Some(Arc::clone(&idx));
+        self.knowledge_dirty.store(false, Ordering::SeqCst);
+        idx
+    }
+
+    pub fn rebuild_knowledge(&self) -> Arc<KnowledgeIndex> {
+        let scans = self.crawl_missing_packages();
+        self.update_knowledge_from_scans(&scans)
+    }
+
+    pub fn knowledge_index(&self) -> Arc<KnowledgeIndex> {
+        let sig = self.current_lib_signature();
+        let dirty = self.knowledge_dirty.load(Ordering::SeqCst);
+        if !dirty {
+            if let Some(cached) = lock(&self.knowledge_cache).as_ref() {
+                if cached.data.library_signature == sig {
+                    return Arc::clone(cached);
+                }
+            }
+            let raw = lock(&self.knowledge).get("knowledge");
+            if !raw.is_null() {
+                if let Ok(data) = serde_json::from_value::<GraphData>(raw) {
+                    if data.version == GRAPH_VERSION && data.library_signature == sig {
+                        let idx = Arc::new(KnowledgeIndex::from_data(data));
+                        *lock(&self.knowledge_cache) = Some(Arc::clone(&idx));
+                        return idx;
+                    }
+                }
+            }
+        }
+        self.rebuild_knowledge()
     }
 
     fn load_or_get_caches(&self, libs: &[LibraryEntry]) -> HashMap<String, PackageCacheFile> {
@@ -546,8 +632,12 @@ impl AppState {
         }
 
         if total_work == 0 {
+            if !dirty_libs.is_empty() {
+                self.invalidate_knowledge();
+            }
             initial_scans
         } else {
+            self.invalidate_knowledge();
             let tags = self.tags_map();
             let meta = self.meta_map();
             scan_all_with_cache(&libs, &tags, &meta, &caches)
@@ -861,6 +951,7 @@ pub fn migrate_user_data(dest: &Path) {
         "asset-vault-tags.json",
         "asset-vault-meta.json",
         "asset-vault-exports.json",
+        "asset-vault-knowledge.json",
     ] {
         let src = old.join(file);
         if src.exists() {
