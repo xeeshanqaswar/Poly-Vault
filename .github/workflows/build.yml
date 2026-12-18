@@ -92,11 +92,23 @@ jobs:
             [ -n "${APPLE_ID_VAL:-}" ] && export APPLE_ID="$APPLE_ID_VAL"
             [ -n "${APPLE_APP_SPECIFIC_PASSWORD:-}" ] && export APPLE_PASSWORD="$APPLE_APP_SPECIFIC_PASSWORD"
             [ -n "${APPLE_TEAM_ID_VAL:-}" ] && export APPLE_TEAM_ID="$APPLE_TEAM_ID_VAL"
+            cargo tauri build --target aarch64-apple-darwin --bundles dmg,app
+            cargo tauri build --target x86_64-apple-darwin --bundles dmg,app
+            ditto -c -k --sequesterRsrc --keepParent "target/aarch64-apple-darwin/release/bundle/macos/Poly Vault.app" "target/aarch64-apple-darwin/release/bundle/macos/PolyVault-arm64.zip"
+            ditto -c -k --sequesterRsrc --keepParent "target/x86_64-apple-darwin/release/bundle/macos/Poly Vault.app" "target/x86_64-apple-darwin/release/bundle/macos/PolyVault-x64.zip"
+          else
+            VER=$(sed -n 's/.*"version":[[:space:]]*"\([^"]*\)".*/\1/p' tauri.conf.json | head -n 1)
+            for pair in "aarch64-apple-darwin:aarch64:arm64" "x86_64-apple-darwin:x64:x64"; do
+              IFS=':' read -r TARGET DMG_ARCH ZIP_ARCH <<< "$pair"
+              cargo tauri build --target "$TARGET" --bundles app
+              APP_PATH="target/$TARGET/release/bundle/macos/Poly Vault.app"
+              codesign --force --deep --sign - "$APP_PATH"
+              codesign --verify --deep --strict --verbose=2 "$APP_PATH"
+              mkdir -p "target/$TARGET/release/bundle/dmg"
+              hdiutil create -volname "Poly Vault" -srcfolder "$APP_PATH" -ov -format UDZO "target/$TARGET/release/bundle/dmg/Poly Vault_${VER}_${DMG_ARCH}.dmg"
+              ditto -c -k --sequesterRsrc --keepParent "$APP_PATH" "target/$TARGET/release/bundle/macos/PolyVault-${ZIP_ARCH}.zip"
+            done
           fi
-          cargo tauri build --target aarch64-apple-darwin --bundles dmg,app
-          cargo tauri build --target x86_64-apple-darwin --bundles dmg,app
-          ditto -c -k --sequesterRsrc --keepParent "target/aarch64-apple-darwin/release/bundle/macos/Poly Vault.app" "target/aarch64-apple-darwin/release/bundle/macos/PolyVault-arm64.zip"
-          ditto -c -k --sequesterRsrc --keepParent "target/x86_64-apple-darwin/release/bundle/macos/Poly Vault.app" "target/x86_64-apple-darwin/release/bundle/macos/PolyVault-x64.zip"
 
       - name: Upload installers
         uses: actions/upload-artifact@v4

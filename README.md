@@ -81,10 +81,11 @@ Grab them from the [releases page](https://github.com/xeeshanqaswar/Poly-Vault/r
 macOS DMGs are produced by our build servers; Linux and Windows builds are
 attached directly to each release.
 
-> **First run?** Windows may show a SmartScreen warning because the installer is
-> unsigned — choose **More info → Run anyway**. On macOS, right-click the app and
-> choose **Open** the first time. Nothing is broken; the app is simply not
-> signed with a paid certificate.
+> **First run (unsigned / ad-hoc signed builds):**
+> - **Windows:** SmartScreen may warn on the first run — choose **More info → Run anyway**.
+> - **macOS:** Builds are ad-hoc signed (not notarized with a paid Apple Developer certificate), so macOS Gatekeeper will warn on first launch. Drag **Poly Vault.app** to `/Applications`, then either:
+>   1. Run `xattr -cr "/Applications/Poly Vault.app"` in Terminal and open it normally *(recommended — works on macOS Sequoia 15+ where right-click → Open was removed)*, **or**
+>   2. Double-click **Poly Vault**, dismiss the warning, then open **System Settings → Privacy & Security → Open Anyway**.
 
 **In three steps:** install the app → click **Add Library** and pick your asset
 folder → browse, tag and search. That is the whole setup. Unity import is
