@@ -1,4 +1,5 @@
 src-tauri/target/
+dist/
 .release/
 graphify-out/
 *.log

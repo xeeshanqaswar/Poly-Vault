@@ -77,9 +77,10 @@ before making changes.
   (`asset-vault-*.json`), ignore markers (`.assetvault-ignore`/`.nomedia`), C# `AssetVault.*`
   classes, internal temp prefixes.
 - Exactly **three** themes: `default`, `dark`, `light`. `localStorage av.theme` wins, else default.
-- Do **not** commit: `src-tauri/target/`, `.release/`, `graphify-out/`, `data/`, `*.log`.
+- Do **not** commit: `src-tauri/target/`, `dist/`, `.release/`, `graphify-out/`, `data/`, `*.log`.
 - Tests are the gate: `cargo test --manifest-path src-tauri/Cargo.toml` must pass before any release.
-- **Always update graphify and builds after modifications**: Whenever code changes are made, run `graphify update .` and update the local builds (`cargo tauri build --bundles nsis` inside `src-tauri/`, and Unity package artifacts in `.release/`) before completing the task.
+- **Always keep `dist/` up to date and purge older versions**: Whenever builds or releases are updated, remove all older-version artifacts from `dist/` and `.release/`, then populate `dist/` with the current version (`PolyVault-Setup-<ver>.exe`, `PolyVault-Unity-<ver>.tgz`/`.zip`, and any downloaded release installers for that version) so old versions never linger.
+- **Always update graphify and builds after modifications**: Whenever code changes are made, run `graphify update .`, update the local builds (`cargo tauri build --bundles nsis` inside `src-tauri/`, Unity package artifacts in `.release/`), and sync the clean current-version installers into `dist/` (and `E:\Poly Vault\dist\`), removing any older versions first.
 - Branch: `main` only. Global git identity is already configured.
 
 ---
@@ -102,10 +103,10 @@ only thing worth a question).
 
 4. **Verify**: `cargo test --manifest-path src-tauri/Cargo.toml` (all unit and HTTP integration tests must pass).
 
-5. **Build the Windows installer** locally (`src-tauri/`): `cargo tauri build --bundles nsis` → `src-tauri\target\release\bundle\nsis\Poly Vault_<ver>_x64-setup.exe`.
+5. **Build the Windows installer** locally (`src-tauri/`): `cargo tauri build --bundles nsis` → `src-tauri\target\release\bundle\nsis\Poly Vault_<ver>_x64-setup.exe`. Clear older versions out of `dist/` and copy the new installer as `dist\PolyVault-Setup-<ver>.exe`.
 
-6. **Build the Unity package artifacts** (staging in `.release/`, which is gitignored):
-   Stage `unity-plugin/PolyVault` under a `package/` directory for `.tgz` via `tar -czf` (for UPM compatibility) and archive `unity-plugin\PolyVault` into `.release\PolyVault-Unity-<ver>.zip`.
+6. **Build the Unity package artifacts** (staging in `.release/` and `dist/`, both gitignored):
+   Remove any previous-version artifacts from `.release/` and `dist/`, stage `unity-plugin/PolyVault` under a `package/` directory for `.tgz` via `tar -czf` (for UPM compatibility), and archive `unity-plugin\PolyVault` into `.release\PolyVault-Unity-<ver>.zip` (and mirror both into `dist/`).
 
 7. **Commit** with a conventional message (e.g. `chore: release v<ver>`) and push `main`.
 
@@ -162,8 +163,8 @@ Rules:
 
 - **Every code modification must refresh graphify and builds in the same session**:
   - **Graph**: run `graphify update .` (or `graphify update . --force` if a refactor deleted code) right after the last edit of a task.
-  - **Builds**: run `cargo tauri build --bundles nsis` (inside `src-tauri/`), and update Unity package artifacts in `.release/`.
-  - A task is not done while either the graph or the builds are stale.
+  - **Builds**: run `cargo tauri build --bundles nsis` (inside `src-tauri/`), update Unity package artifacts in `.release/`, and clean-sync the latest version into `dist/` (removing any older version artifacts from `dist/` and `.release/`).
+  - A task is not done while either the graph, `dist/`, or the builds are stale.
 - Refresh the graph with `--force` when a refactor deletes code (`graphify update . --force`), otherwise
   the rebuild is skipped as a possible regression.
 - `graphify` is **not on the machine PATH** by default. Bootstrap every session with the standard PATH
